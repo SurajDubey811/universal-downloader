@@ -1,10 +1,17 @@
 package com.suraj.universaldownloader
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -26,9 +33,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -56,7 +65,7 @@ sealed class AppRoute(val route: String, val label: String, val icon: ImageVecto
     data object History : AppRoute("history", "History", Icons.Outlined.History)
     data object Settings : AppRoute("settings", "Settings", Icons.Outlined.Settings)
     data object AlbumPreview : AppRoute("album_preview/{previewId}", "Album Preview") {
-        fun create(previewId: String) = "album_preview/$previewId"
+        fun create(previewId: String) = "album_preview/${Uri.encode(previewId)}"
     }
     data object Providers : AppRoute("providers", "Providers & Auth")
 }
@@ -103,6 +112,25 @@ fun UniversalDownloaderRoot(
     onSharedTextConsumed: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val context = LocalContext.current
+    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    LaunchedEffect(Unit) {
+        if (!askedNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            askedNotificationPermission = true
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     val topLevel = listOf(AppRoute.Home, AppRoute.Queue, AppRoute.Library, AppRoute.History, AppRoute.Settings)

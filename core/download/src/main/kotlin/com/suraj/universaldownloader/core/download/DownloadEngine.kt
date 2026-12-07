@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -91,32 +92,55 @@ class DownloadEngine @Inject constructor(
         if (startedMonitoring) return
         startedMonitoring = true
         scope.launch {
-            val recovered = repository.recoverInterruptedOnStartup()
-            if (recovered > 0) {
-                logger.i("Engine", "Recovered $recovered interrupted download(s) on startup")
+            runCatching {
+                val recovered = repository.recoverInterruptedOnStartup()
+                if (recovered > 0) {
+                    logger.i("Engine", "Recovered $recovered interrupted download(s) on startup")
+                }
+                kickQueue()
+            }.onFailure { err ->
+                logger.e("Engine", "Startup recovery check failed", throwable = err)
             }
-            kickQueue()
         }
         scope.launch {
             conditionChecker.networkState.collectLatest {
-                val settings = settingsStore.current()
-                val pauseReason = conditionChecker.evaluatePauseReason(settings)
-                if (pauseReason == null) {
-                    resumeAutoPausedItems()
-                } else {
-                    pauseActiveItemsForCondition(pauseReason, settings)
+                runCatching {
+                    val settings = settingsStore.current()
+                    val pauseReason = conditionChecker.evaluatePauseReason(settings)
+                    if (pauseReason == null) {
+                        resumeAutoPausedItems()
+                    } else {
+                        pauseActiveItemsForCondition(pauseReason, settings)
+                    }
+                }.onFailure { err ->
+                    logger.w("Engine", "Network observer error", throwable = err)
                 }
             }
         }
         scope.launch {
             repository.observeAllItems().collectLatest { items ->
-                val settings = settingsStore.current()
-                val hasActive = items.any { it.state.isQueuedOrActive }
-                if (hasActive) {
-                    notifier.updateForegroundNotification(items, settings.notificationsEnabled)
-                } else if (activeJobs.isEmpty()) {
-                    serviceController.stopForegroundTransferIfIdle()
+                runCatching {
+                    val settings = settingsStore.current()
+                    val hasActive = items.any { it.state.isQueuedOrActive }
+                    if (hasActive) {
+                        notifier.updateForegroundNotification(items, settings.notificationsEnabled)
+                    } else if (activeJobs.isEmpty()) {
+                        serviceController.stopForegroundTransferIfIdle()
+                    }
+                }.onFailure { err ->
+                    logger.w("Engine", "Notification observer error", throwable = err)
                 }
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        scope.launch {
+            runCatching {
+                if (activeJobs.isNotEmpty()) {
+                    serviceController.ensureForegroundTransferRunning()
+                }
+                kickQueue()
             }
         }
     }
@@ -185,7 +209,7 @@ class DownloadEngine @Inject constructor(
         albumId: String?,
         albumTitle: String?,
         destinationRootUri: String? = null,
-    ): EnqueueOutcome.Queued {
+    ): EnqueueOutcome.Queued = withContext(dispatchers.io) {
         val settings = settingsStore.current()
         val insertedIds = mutableListOf<String>()
         var skippedDuplicates = 0
@@ -263,7 +287,7 @@ class DownloadEngine @Inject constructor(
         if (insertedIds.isNotEmpty()) {
             kickQueue()
         }
-        return EnqueueOutcome.Queued(insertedIds, skippedDuplicates)
+        return@withContext EnqueueOutcome.Queued(insertedIds, skippedDuplicates)
     }
 
     suspend fun pauseItem(itemId: String, reason: String = USER_PAUSE_REASON) {

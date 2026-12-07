@@ -56,11 +56,13 @@ class BootCompletedReceiver : BroadcastReceiver() {
             val req = OneTimeWorkRequestBuilder<DownloadRecoveryWorker>()
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                req,
-            )
+            runCatching {
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    req,
+                )
+            }
         }
     }
 

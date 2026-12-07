@@ -2,6 +2,7 @@ package com.suraj.universaldownloader.feature.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.suraj.universaldownloader.core.common.DispatcherProvider
 import com.suraj.universaldownloader.core.common.UrlValidator
 import com.suraj.universaldownloader.core.database.DownloadRepository
 import com.suraj.universaldownloader.core.download.DownloadEngine
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -67,6 +69,7 @@ class HomeViewModel @Inject constructor(
     private val storageManager: StorageManager,
     private val settingsStore: SettingsStore,
     private val conditionChecker: DeviceConditionChecker,
+    dispatchers: DispatcherProvider,
 ) : ViewModel() {
 
     private data class DraftState(
@@ -115,7 +118,7 @@ class HomeViewModel @Inject constructor(
             statusMessage = d.statusMessage,
             errorMessage = d.errorMessage,
         )
-    }.stateIn(
+    }.flowOn(dispatchers.io).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = HomeUiState(),

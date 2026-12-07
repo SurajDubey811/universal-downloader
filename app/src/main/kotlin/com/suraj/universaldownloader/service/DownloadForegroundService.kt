@@ -16,6 +16,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -33,35 +34,56 @@ class DownloadForegroundService : Service() {
     @Inject lateinit var logger: AppLogger
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var idleObserverJob: Job? = null
+
+    @Volatile
+    private var latestStartId: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!notifier.canPostNotifications()) {
-            logger.w("Service", "Notification permission missing; stopping foreground service wrapper")
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
+        latestStartId = startId
         val notification = notifier.buildForegroundNotification(emptyList())
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        ServiceCompat.startForeground(
-            this,
-            DownloadNotifier.FOREGROUND_NOTIFICATION_ID,
-            notification,
-            type,
-        )
+
+        // Always invoke startForeground() immediately whenever started via startForegroundService(),
+        // even when POST_NOTIFICATIONS is denied on Android 13+, to avoid ForegroundServiceDidNotStartInTimeException.
+        try {
+            ServiceCompat.startForeground(
+                this,
+                DownloadNotifier.FOREGROUND_NOTIFICATION_ID,
+                notification,
+                type,
+            )
+        } catch (t: Throwable) {
+            logger.w(
+                "Service",
+                "Failed to enter foreground (${t.javaClass.simpleName}); scheduling deferred recovery",
+                throwable = t,
+            )
+            scope.launch {
+                val settings = runCatching { settingsStore.current() }.getOrDefault(com.suraj.universaldownloader.core.model.AppSettings())
+                serviceController.scheduleDeferredRecovery(settings)
+            }
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+
+        if (!notifier.canPostNotifications()) {
+            logger.i("Service", "Notification permission not granted; foreground transfer running quietly")
+        }
 
         observeIdleShutdown()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun observeIdleShutdown() {
-        scope.launch {
+        idleObserverJob?.cancel()
+        idleObserverJob = scope.launch {
             var idleTicks = 0
             repository.observeAllItems().collectLatest { items ->
                 val hasActive = items.any { it.state.isQueuedOrActive }
@@ -71,7 +93,8 @@ class DownloadForegroundService : Service() {
                     idleTicks++
                     if (idleTicks >= 2) {
                         delay(1500)
-                        stopSelf()
+                        ServiceCompat.stopForeground(this@DownloadForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                        stopSelfResult(latestStartId)
                     }
                 }
             }

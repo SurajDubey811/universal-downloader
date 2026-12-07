@@ -120,7 +120,7 @@ class DownloadNotifier @Inject constructor(
         }
 
         return NotificationCompat.Builder(context, CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_download)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setOngoing(true)
@@ -144,7 +144,7 @@ class DownloadNotifier @Inject constructor(
         if (!notificationsEnabled || !canPostNotifications()) return
         ensureChannels()
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_download_done)
             .setContentTitle(title)
             .setContentText(message)
             .setStyle(NotificationCompat.BigTextStyle().bigText(message))

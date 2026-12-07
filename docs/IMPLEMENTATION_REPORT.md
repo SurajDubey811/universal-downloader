@@ -78,8 +78,8 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
   -p /Users/suraj/Projects/universal-android-downloader \
   :core:common:test :core:model:test testDebugUnitTest compileDebugAndroidTestKotlin lintDebug --no-daemon
 ```
-Observed Test XML Results (`46` test methods across `13` test suites, `0` failures, `0` errors, `0` skipped — deterministic JVM & `MockWebServer` / Robolectric fixtures):
-- `:app:testDebugUnitTest` (`LifecycleAndWorkRecoveryTest`): **2 passed** (`0` fail, `0` skipped)
+Observed Test XML Results (`49` test methods across `13` test suites, `0` failures, `0` errors, `0` skipped — deterministic JVM & `MockWebServer` / Robolectric fixtures):
+- `:app:testDebugUnitTest` (`LifecycleAndWorkRecoveryTest`): **5 passed** (`0` fail, `0` skipped — includes `DownloadForegroundService` denied-notification `startForeground` regression, album enqueue recovery, and `MainActivity` launch tests)
 - `:core:common:test` (`CommonUtilitiesTest`): **4 passed** (`0` fail, `0` skipped)
 - `:core:database:testDebugUnitTest` (`DownloadDaoTest`): **4 passed** (`0` fail, `0` skipped)
 - `:core:download:testDebugUnitTest` (`DownloadEngineIntegrationTest` 10, `DatabaseAndPaginationTest` 3, `MegaCtrStreamDecoderTest` 2): **15 passed** (`0` fail, `0` skipped)
@@ -113,8 +113,8 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
 
 | Artifact | Path | Size | SHA-256 | Signature Status |
 | --- | --- | --- | --- | --- |
-| **Debug APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/debug/app-debug.apk` | `21,130,563` bytes (20M) | `aec2d246ab08ec9d61ca9a042e9964117dd30305665d62759d6d8d5e97efc49d` | Signed with Android Debug key (`apksigner verify` passed; SHA-256 `df6bbd9d55e1d5a087c1e9f06b9528a4deb534b191f1e6299246c6cf9cd111f0`) |
-| **Release APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/release/app-release-unsigned.apk` | `2,216,859` bytes (2.1M) | `546b5ca17f13eb6d09eeef391df5b12012e3f57ecc7e16476abfc2c1c06353e` | R8-minified + resource-shrunk, **unsigned** (no `release-keystore.properties` created for security) |
+| **Debug APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/debug/app-debug.apk` | `21,549,699` bytes (21M) | `ef21664358073b4d0e5374a390fbcf72f860c9bc027f215bae65ae80089cbeec` | Signed with Android Debug key (`apksigner verify` passed; SHA-256 `df6bbd9d55e1d5a087c1e9f06b9528a4deb534b191f1e6299246c6cf9cd111f0`) |
+| **Release APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/release/app-release-unsigned.apk` | `2,217,875` bytes (2.1M) | `ce157c84cfa926d3d1c42a0cd07bebf26c7b1bd4cdd40988672d512c53af90fa` | R8-minified + resource-shrunk, **unsigned** (no `release-keystore.properties` created for security) |
 
 ### Signing a Production Release Build
 Create `/Users/suraj/Projects/universal-android-downloader/release-keystore.properties` (git-ignored; never commit keystores):

@@ -63,6 +63,7 @@ fun AlbumPreviewScreen(
 
     LaunchedEffect(state.enqueuedSuccessfully) {
         if (state.enqueuedSuccessfully) {
+            viewModel.consumeEnqueuedNavigation()
             onEnqueuedNavigateToQueue()
         }
     }

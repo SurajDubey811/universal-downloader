@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.suraj.universaldownloader.core.common.DispatcherProvider
 import com.suraj.universaldownloader.core.database.AlbumPreviewStore
 import com.suraj.universaldownloader.core.database.PersistedAlbumEntry
 import com.suraj.universaldownloader.core.database.PersistedAlbumPreview
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -47,6 +49,7 @@ class AlbumPreviewViewModel @Inject constructor(
     private val engine: DownloadEngine,
     private val storageManager: StorageManager,
     private val settingsStore: SettingsStore,
+    private val dispatchers: DispatcherProvider,
 ) : ViewModel() {
 
     private val previewId: String = savedStateHandle["previewId"] ?: ""
@@ -101,7 +104,7 @@ class AlbumPreviewViewModel @Inject constructor(
             message = draft.message,
             enqueuedSuccessfully = draft.enqueuedSuccessfully,
         )
-    }.stateIn(
+    }.flowOn(dispatchers.default).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = AlbumPreviewUiState(),
@@ -168,28 +171,41 @@ class AlbumPreviewViewModel @Inject constructor(
         }
     }
 
+    fun consumeEnqueuedNavigation() {
+        filterDraft.update { it.copy(enqueuedSuccessfully = false) }
+    }
+
     fun downloadSelected() {
         val preview = uiState.value.preview ?: return
         viewModelScope.launch {
             filterDraft.update { it.copy(isEnqueueing = true, message = null) }
-            val selectedItems = previewStore.getSelectedItems(previewId)
-                .filter { it.resolutionStatus == ItemResolutionStatus.RESOLVED }
-            if (selectedItems.isEmpty()) {
-                filterDraft.update { it.copy(isEnqueueing = false, message = "Select at least one available item") }
-                return@launch
-            }
-            val queued = engine.enqueueResolvedItems(
-                items = selectedItems,
-                albumId = preview.albumId,
-                albumTitle = preview.title,
-                destinationRootUri = filterDraft.value.destinationOverrideUri,
-            )
-            filterDraft.update {
-                it.copy(
-                    isEnqueueing = false,
-                    message = "Queued ${queued.itemIds.size} file(s)",
-                    enqueuedSuccessfully = queued.itemIds.isNotEmpty() || queued.skippedDuplicates > 0,
+            try {
+                val selectedItems = previewStore.getSelectedItems(previewId)
+                    .filter { it.resolutionStatus == ItemResolutionStatus.RESOLVED }
+                if (selectedItems.isEmpty()) {
+                    filterDraft.update { it.copy(isEnqueueing = false, message = "Select at least one available item") }
+                    return@launch
+                }
+                val queued = engine.enqueueResolvedItems(
+                    items = selectedItems,
+                    albumId = preview.albumId,
+                    albumTitle = preview.title,
+                    destinationRootUri = filterDraft.value.destinationOverrideUri,
                 )
+                filterDraft.update {
+                    it.copy(
+                        isEnqueueing = false,
+                        message = "Queued ${queued.itemIds.size} file(s)",
+                        enqueuedSuccessfully = queued.itemIds.isNotEmpty() || queued.skippedDuplicates > 0,
+                    )
+                }
+            } catch (t: Throwable) {
+                filterDraft.update {
+                    it.copy(
+                        isEnqueueing = false,
+                        message = t.message ?: "Unable to queue selected items",
+                    )
+                }
             }
         }
     }

@@ -51,6 +51,10 @@ class EncryptedCredentialStore @Inject constructor(
     private val _revision = MutableStateFlow(0L)
     override val credentialsRevision: Flow<Long> = _revision.asStateFlow()
 
+    private val fallbackPrefs: SharedPreferences by lazy {
+        context.getSharedPreferences("${PREFS_NAME}_fallback", Context.MODE_PRIVATE)
+    }
+
     private val prefs: SharedPreferences by lazy { createPrefsSafely() }
 
     private fun createPrefsSafely(): SharedPreferences {
@@ -70,24 +74,28 @@ class EncryptedCredentialStore @Inject constructor(
                 "Security",
                 "Android Keystore unavailable (${t.javaClass.simpleName}); using fallback private storage",
             )
-            context.getSharedPreferences("${PREFS_NAME}_fallback", Context.MODE_PRIVATE)
+            fallbackPrefs
         }
     }
 
     override fun getSecret(key: String): String? =
-        prefs.getString(key, null)?.takeIf { it.isNotBlank() }
+        runCatching { prefs.getString(key, null) }
+            .getOrElse { fallbackPrefs.getString(key, null) }
+            ?.takeIf { it.isNotBlank() }
 
     override fun putSecret(key: String, value: String) {
         if (value.isBlank()) {
             removeSecret(key)
             return
         }
-        prefs.edit().putString(key, value.trim()).apply()
+        runCatching { prefs.edit().putString(key, value.trim()).apply() }
+            .onFailure { fallbackPrefs.edit().putString(key, value.trim()).apply() }
         _revision.value++
     }
 
     override fun removeSecret(key: String) {
-        prefs.edit().remove(key).apply()
+        runCatching { prefs.edit().remove(key).apply() }
+        fallbackPrefs.edit().remove(key).apply()
         _revision.value++
     }
 
