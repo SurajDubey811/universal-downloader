@@ -2,8 +2,8 @@
 
 **Application Name**: Universal Downloader  
 **Package / Application ID**: `com.suraj.universaldownloader`  
-**Version**: `1.0.0` (`versionCode = 1`)  
-**SDK Targets**: `minSdk = 26`, `compileSdk = 35`, `targetSdk = 35`, JVM Target `17`  
+**Version**: `1.0.1` (`versionCode = 2`)
+**SDK Targets**: `minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`, JVM Target `17`
 **Project Root**: `/Users/suraj/Projects/universal-android-downloader`  
 **Date**: 2026-12-07
 

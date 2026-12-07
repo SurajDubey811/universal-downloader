@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.suraj.universaldownloader.core.download"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26

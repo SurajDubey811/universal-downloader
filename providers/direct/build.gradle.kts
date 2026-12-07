@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.suraj.universaldownloader.providers.direct"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig { minSdk = 26 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

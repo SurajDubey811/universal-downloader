@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Queue
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -114,11 +115,24 @@ fun UniversalDownloaderRoot(
     val navController = rememberNavController()
     val context = LocalContext.current
     var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    var askedLegacyStoragePermission by rememberSaveable { mutableStateOf(false) }
+    var showLegacyStorageRationale by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { _ -> }
 
     LaunchedEffect(Unit) {
+        if (!askedLegacyStoragePermission && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            askedLegacyStoragePermission = true
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) showLegacyStorageRationale = true
+        }
         if (!askedNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             askedNotificationPermission = true
             val granted = ContextCompat.checkSelfPermission(
@@ -129,6 +143,27 @@ fun UniversalDownloaderRoot(
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    if (showLegacyStorageRationale) {
+        AlertDialog(
+            onDismissRequest = { showLegacyStorageRationale = false },
+            title = { Text("Save downloads to Downloads") },
+            text = { Text("Android 8 and 9 require storage access to save files in the public Downloads folder. Your downloads stay on this device unless you share them.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showLegacyStorageRationale = false
+                        legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    },
+                ) { Text("Continue") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showLegacyStorageRationale = false }) {
+                    Text("Not now")
+                }
+            },
+        )
     }
 
     val backStack by navController.currentBackStackEntryAsState()
