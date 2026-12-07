@@ -1,0 +1,65 @@
+package com.suraj.universaldownloader.core.common
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CommonUtilitiesTest {
+    @Test
+    fun `log redactor strips secrets tokens cookies and mega keys`() {
+        val raw = "Authorization: Bearer secret_abc123; Cookie: accountToken=tok_999; " +
+            "url=https://mega.nz/file/AbCdEfGh#MySecretKey123456; \"password\":\"hunter2\""
+        val redacted = LogRedactor.redact(raw)
+
+        assertFalse(redacted.contains("secret_abc123"))
+        assertFalse(redacted.contains("tok_999"))
+        assertFalse(redacted.contains("MySecretKey123456"))
+        assertFalse(redacted.contains("hunter2"))
+        assertTrue(redacted.contains("[REDACTED]"))
+        assertTrue(redacted.contains("[KEY_REDACTED]"))
+    }
+
+    @Test
+    fun `filename sanitizer prevents traversal and strips unsafe characters`() {
+        assertEquals("evil.mp4", FilenameSanitizer.sanitizeFileName("../../etc/evil.mp4"))
+        assertEquals("a_b_c_.jpg", FilenameSanitizer.sanitizeFileName("a:b*c?.jpg"))
+        assertEquals("SubA/SubB", FilenameSanitizer.sanitizeRelativePath("../SubA/./SubB/.."))
+        assertEquals(
+            "report (1).pdf",
+            FilenameSanitizer.uniqueFileName(setOf("report.pdf"), "report.pdf"),
+        )
+    }
+
+    @Test
+    fun `content disposition parser handles utf8 filename star and quoted filename`() {
+        assertEquals(
+            "video clip.mp4",
+            FilenameSanitizer.parseContentDispositionFilename("attachment; filename*=UTF-8''video%20clip.mp4"),
+        )
+        assertEquals(
+            "photo.png",
+            FilenameSanitizer.parseContentDispositionFilename("inline; filename=\"photo.png\""),
+        )
+    }
+
+    @Test
+    fun `url validator blocks ssrf loopback and private addresses for provider signing endpoints`() {
+        assertTrue(
+            UrlValidator.isTrustedPublicHttpsUrl(
+                "https://glb-apisign.cdn.cr/sign?path=/a.mp4",
+                allowedHostSuffixes = setOf("cdn.cr"),
+            ),
+        )
+        assertFalse(
+            UrlValidator.isTrustedPublicHttpsUrl(
+                "http://glb-apisign.cdn.cr/sign",
+                allowedHostSuffixes = setOf("cdn.cr"),
+            ),
+        )
+        assertFalse(UrlValidator.isTrustedPublicHttpsUrl("https://127.0.0.1/sign"))
+        assertFalse(UrlValidator.isTrustedPublicHttpsUrl("https://169.254.169.254/latest/meta-data"))
+        assertFalse(UrlValidator.isTrustedPublicHttpsUrl("https://192.168.1.5/admin"))
+        assertFalse(UrlValidator.isValidHttpUrl("javascript:alert(1)"))
+    }
+}
