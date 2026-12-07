@@ -238,15 +238,19 @@ class BunkrDownloadProvider internal constructor(
             }
         } ?: return ProviderResult.Failure(ProviderError.NotFound("Bunkr file $fileId not found"))
 
-        val mediaBase = respJson["mediafiles"]?.jsonPrimitive?.contentOrNull
-            ?: return ProviderResult.Failure(ProviderError.ParseError("Missing mediafiles in Bunkr API response"))
-        val path = respJson["path"]?.jsonPrimitive?.contentOrNull
-            ?: return ProviderResult.Failure(ProviderError.ParseError("Missing path in Bunkr API response"))
+        val mediaBase = respJson["mediafiles"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val path = respJson["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (mediaBase.isBlank() || path.isBlank()) {
+            return ProviderResult.Failure(ProviderError.ParseError("Incomplete media URL in Bunkr API response"))
+        }
         val rawCdn = mediaBase.trimEnd('/') + if (path.startsWith("/")) path else "/$path"
+        if (!UrlValidator.isValidHttpUrl(rawCdn)) {
+            return ProviderResult.Failure(ProviderError.ParseError("Invalid CDN URL returned by Bunkr API"))
+        }
         val signed = signIfVideo(rawCdn, explicitSignUrl = null)
         val originalName = respJson["original"]?.jsonPrimitive?.contentOrNull
-            ?: FilenameSanitizer.fileNameFromUrl(rawCdn)
-        val safeName = FilenameSanitizer.sanitizeFileName(originalName)
+        val cdnName = FilenameSanitizer.fileNameFromUrl(rawCdn)
+        val safeName = formatCombinedFileName(originalName, cdnName)
         val ext = FilenameSanitizer.extensionOf(safeName)
 
         return ProviderResult.SingleFile(
@@ -469,7 +473,7 @@ class BunkrDownloadProvider internal constructor(
 
     private suspend fun signIfVideo(rawUrl: String, explicitSignUrl: String?): SignedMediaResult {
         val ext = FilenameSanitizer.extensionOf(rawUrl)
-        if (ext !in setOf("mp4", "webm", "mkv", "mov")) {
+        if (ext !in setOf("mp4", "m4v", "webm", "mkv", "mov")) {
             return SignedMediaResult(rawUrl, null)
         }
 
@@ -560,7 +564,7 @@ class BunkrDownloadProvider internal constructor(
         if (cleanTitle.isNullOrBlank()) return cdnFileName
         val titleExt = FilenameSanitizer.extensionOf(cleanTitle)
         val cdnExt = FilenameSanitizer.extensionOf(cdnFileName)
-        return if (titleExt.isEmpty() && cdnExt.isNotEmpty()) {
+        return if (!FilenameSanitizer.isRecognizedExtension(titleExt) && FilenameSanitizer.isRecognizedExtension(cdnExt)) {
             FilenameSanitizer.sanitizeFileName("$cleanTitle.$cdnExt")
         } else {
             cleanTitle

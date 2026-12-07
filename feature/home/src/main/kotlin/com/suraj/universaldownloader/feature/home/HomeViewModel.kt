@@ -1,8 +1,11 @@
 package com.suraj.universaldownloader.feature.home
 
+import android.content.Context
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.suraj.universaldownloader.core.common.DispatcherProvider
+import com.suraj.universaldownloader.core.common.FilenameSanitizer
 import com.suraj.universaldownloader.core.common.UrlValidator
 import com.suraj.universaldownloader.core.database.DownloadRepository
 import com.suraj.universaldownloader.core.download.DownloadEngine
@@ -29,6 +32,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class DashboardFilter(val label: String) {
+    ALL("All"),
+    ACTIVE("Active"),
+    PAUSED("Paused"),
+    FAILED("Failed"),
+    COMPLETED("Done"),
+}
+
 data class HomeUiState(
     val urlInput: String = "",
     val detectedProvider: ProviderDescriptor? = null,
@@ -37,12 +48,16 @@ data class HomeUiState(
     val isResolving: Boolean = false,
     val activeCount: Int = 0,
     val queuedCount: Int = 0,
+    val pausedCount: Int = 0,
+    val failedCount: Int = 0,
+    val completedCount: Int = 0,
     val totalSpeedBytesPerSec: Long = 0L,
     val usedStorageBytes: Long = 0L,
     val availableStorageBytes: Long = 0L,
     val destinationLabel: String = "",
     val conditionPauseBanner: String? = null,
-    val recentDownloads: List<DownloadItem> = emptyList(),
+    val selectedFilter: DashboardFilter = DashboardFilter.ALL,
+    val dashboardDownloads: List<DownloadItem> = emptyList(),
     val passwordPrompt: PasswordPromptState? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
@@ -77,6 +92,7 @@ class HomeViewModel @Inject constructor(
         val customHeaderKey: String = "",
         val customHeaderValue: String = "",
         val isResolving: Boolean = false,
+        val selectedFilter: DashboardFilter = DashboardFilter.ALL,
         val passwordPrompt: PasswordPromptState? = null,
         val statusMessage: String? = null,
         val errorMessage: String? = null,
@@ -92,28 +108,52 @@ class HomeViewModel @Inject constructor(
         settingsStore.settings,
         conditionChecker.networkState,
     ) { d, items, settings, _ ->
-        val active = items.filter { it.state.isActive }
-        val queued = items.count { it.state == DownloadState.PENDING || it.state == DownloadState.READY }
-        val speed = active.sumOf { it.speedBytesPerSec }
+        val activeItems = items.filter { it.state.isActive }
+        val queuedItems = items.filter { it.state == DownloadState.PENDING || it.state == DownloadState.READY }
+        val pausedItems = items.filter { it.state == DownloadState.PAUSED }
+        val failedItems = items.filter { it.state == DownloadState.FAILED || it.state == DownloadState.AMBIGUOUS }
+        val completedItems = items.filter { it.state == DownloadState.COMPLETED }
+        val speed = activeItems.sumOf { it.speedBytesPerSec }
+
         val detected = if (UrlValidator.isValidHttpUrl(d.urlInput)) {
             providerRegistry.providerForUrl(d.urlInput.trim())?.descriptor
         } else {
             null
         }
+
+        val orderedAll = activeItems +
+            queuedItems.sortedBy { it.queueOrder } +
+            pausedItems.sortedByDescending { it.updatedAtMillis } +
+            failedItems.sortedByDescending { it.updatedAtMillis } +
+            completedItems.sortedByDescending { it.completedAtMillis ?: it.updatedAtMillis } +
+            items.filter { it.state == DownloadState.CANCELLED }.sortedByDescending { it.updatedAtMillis }
+
+        val visibleList = when (d.selectedFilter) {
+            DashboardFilter.ALL -> orderedAll
+            DashboardFilter.ACTIVE -> activeItems + queuedItems.sortedBy { it.queueOrder }
+            DashboardFilter.PAUSED -> pausedItems.sortedByDescending { it.updatedAtMillis }
+            DashboardFilter.FAILED -> failedItems.sortedByDescending { it.updatedAtMillis }
+            DashboardFilter.COMPLETED -> completedItems.sortedByDescending { it.completedAtMillis ?: it.updatedAtMillis }
+        }
+
         HomeUiState(
             urlInput = d.urlInput,
             detectedProvider = detected,
             customHeaderKey = d.customHeaderKey,
             customHeaderValue = d.customHeaderValue,
             isResolving = d.isResolving,
-            activeCount = active.size,
-            queuedCount = queued,
+            activeCount = activeItems.size,
+            queuedCount = queuedItems.size,
+            pausedCount = pausedItems.size,
+            failedCount = failedItems.size,
+            completedCount = completedItems.size,
             totalSpeedBytesPerSec = speed,
             usedStorageBytes = storageManager.totalUsedBytes(),
             availableStorageBytes = storageManager.availableDestinationBytes(settings.destinationTreeUri),
             destinationLabel = settings.destinationLabel,
             conditionPauseBanner = conditionChecker.evaluatePauseReason(settings),
-            recentDownloads = items.sortedByDescending { it.updatedAtMillis }.take(8),
+            selectedFilter = d.selectedFilter,
+            dashboardDownloads = visibleList,
             passwordPrompt = d.passwordPrompt,
             statusMessage = d.statusMessage,
             errorMessage = d.errorMessage,
@@ -130,6 +170,10 @@ class HomeViewModel @Inject constructor(
 
     fun onCustomHeaderChanged(key: String, value: String) {
         draft.update { it.copy(customHeaderKey = key, customHeaderValue = value) }
+    }
+
+    fun setFilter(filter: DashboardFilter) {
+        draft.update { it.copy(selectedFilter = filter) }
     }
 
     fun handleIncomingSharedUrl(sharedText: String) {
@@ -207,6 +251,77 @@ class HomeViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun pauseItem(itemId: String) = viewModelScope.launch { engine.pauseItem(itemId) }
+    fun resumeItem(itemId: String) = viewModelScope.launch { engine.resumeItem(itemId) }
+    fun retryItem(itemId: String) = viewModelScope.launch { engine.retryItem(itemId) }
+    fun cancelItem(itemId: String) = viewModelScope.launch { engine.cancelItem(itemId) }
+    fun pauseAll() = viewModelScope.launch { engine.pauseAllActive() }
+    fun resumeAll() = viewModelScope.launch { engine.resumeAllPaused() }
+    fun retryAllFailed() = viewModelScope.launch { engine.retryAllFailed() }
+
+    fun removeItem(item: DownloadItem, deleteLocalFile: Boolean = false) {
+        viewModelScope.launch {
+            if (deleteLocalFile && !item.destinationUri.isNullOrBlank()) {
+                storageManager.deleteCommittedDestination(item.destinationUri!!)
+            }
+            if (item.state.canCancel) {
+                engine.cancelItem(item.id)
+            }
+            repository.deleteItem(item.id)
+            draft.update { it.copy(statusMessage = "Removed ${item.fileName}") }
+        }
+    }
+
+    fun openFile(context: Context, item: DownloadItem) {
+        val destUri = item.destinationUri
+        if (destUri.isNullOrBlank()) {
+            draft.update { it.copy(errorMessage = "File has not been saved yet") }
+            return
+        }
+        val mime = effectiveMimeFor(item)
+        val uri = storageManager.openUriForViewingOrSharing(destUri, mime)
+        if (uri == null) {
+            draft.update { it.copy(errorMessage = "File no longer accessible on storage") }
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, "Open ${item.fileName}"))
+        }.onFailure {
+            draft.update { it.copy(errorMessage = "No installed app can open ${item.fileName}") }
+        }
+    }
+
+    fun shareFile(context: Context, item: DownloadItem) {
+        val destUri = item.destinationUri ?: return
+        val mime = effectiveMimeFor(item)
+        val uri = storageManager.openUriForViewingOrSharing(destUri, mime) ?: return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, "Share ${item.fileName}"))
+        }
+    }
+
+    private fun effectiveMimeFor(item: DownloadItem): String {
+        val ext = FilenameSanitizer.extensionOf(item.fileName)
+        if (FilenameSanitizer.isRecognizedExtension(ext)) {
+            if (item.mimeType.isNullOrBlank() ||
+                FilenameSanitizer.isGenericBinaryMime(item.mimeType) ||
+                FilenameSanitizer.isHtmlMime(item.mimeType)
+            ) {
+                return FilenameSanitizer.mimeTypeForExtension(ext)
+            }
+        }
+        return item.mimeType ?: "*/*"
     }
 
     fun dismissPasswordPrompt() {

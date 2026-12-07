@@ -2,6 +2,8 @@ package com.suraj.universaldownloader.core.common
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -38,9 +40,31 @@ class CommonUtilitiesTest {
             FilenameSanitizer.parseContentDispositionFilename("attachment; filename*=UTF-8''video%20clip.mp4"),
         )
         assertEquals(
+            "clip.mp4",
+            FilenameSanitizer.parseContentDispositionFilename("attachment; filename*=utf-8'en'clip.mp4"),
+        )
+        assertEquals(
             "photo.png",
             FilenameSanitizer.parseContentDispositionFilename("inline; filename=\"photo.png\""),
         )
+        assertNull(
+            FilenameSanitizer.parseContentDispositionFilename("attachment; filename=\"UTF-8\""),
+        )
+    }
+
+    @Test
+    fun `magic byte sniffer identifies binary media and rejects html pages`() {
+        val mp4Header = byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte())
+        val sniffMp4 = FilenameSanitizer.sniffMagicBytes(mp4Header, mp4Header.size)
+        assertNotNull(sniffMp4)
+        assertEquals("mp4", sniffMp4?.extension)
+        assertEquals("video/mp4", sniffMp4?.mimeType)
+        assertFalse(sniffMp4?.isHtmlOrTextError == true)
+
+        val htmlBytes = "  <!DOCTYPE html><html><body>blocked</body></html>".toByteArray()
+        val sniffHtml = FilenameSanitizer.sniffMagicBytes(htmlBytes, htmlBytes.size)
+        assertNotNull(sniffHtml)
+        assertTrue(sniffHtml?.isHtmlOrTextError == true)
     }
 
     @Test

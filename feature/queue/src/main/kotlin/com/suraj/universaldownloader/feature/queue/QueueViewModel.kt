@@ -49,6 +49,7 @@ class QueueViewModel @Inject constructor(
     fun retry(itemId: String) = viewModelScope.launch { engine.retryItem(itemId) }
     fun cancel(itemId: String) = viewModelScope.launch { engine.cancelItem(itemId) }
     fun pauseAll() = viewModelScope.launch { engine.pauseAllActive() }
+    fun resumeAll() = viewModelScope.launch { engine.resumeAllPaused() }
     fun retryAllFailed() = viewModelScope.launch { engine.retryAllFailed() }
     fun clearCompleted() = viewModelScope.launch { repository.clearCompletedQueueEntries() }
 

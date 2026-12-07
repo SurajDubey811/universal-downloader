@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.suraj.universaldownloader.core.common.FilenameSanitizer
 import com.suraj.universaldownloader.core.database.DownloadRepository
 import com.suraj.universaldownloader.core.database.LibraryRecord
 import com.suraj.universaldownloader.core.model.MediaType
@@ -131,13 +132,14 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun openFile(context: Context, record: LibraryRecord) {
-        val uri = storageManager.openUriForViewingOrSharing(record.destinationUri, record.mimeType)
+        val effectiveMime = resolveEffectiveMime(record.fileName, record.mimeType)
+        val uri = storageManager.openUriForViewingOrSharing(record.destinationUri, effectiveMime)
         if (uri == null) {
             filterState.update { it.copy(statusMessage = "File no longer accessible on disk") }
             return
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, record.mimeType ?: "*/*")
+            setDataAndType(uri, effectiveMime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         runCatching {
@@ -148,13 +150,14 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun shareFile(context: Context, record: LibraryRecord) {
-        val uri = storageManager.openUriForViewingOrSharing(record.destinationUri, record.mimeType)
+        val effectiveMime = resolveEffectiveMime(record.fileName, record.mimeType)
+        val uri = storageManager.openUriForViewingOrSharing(record.destinationUri, effectiveMime)
         if (uri == null) {
             filterState.update { it.copy(statusMessage = "File no longer accessible on disk") }
             return
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = record.mimeType ?: "*/*"
+            type = effectiveMime
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -163,6 +166,19 @@ class LibraryViewModel @Inject constructor(
         }.onFailure {
             filterState.update { s -> s.copy(statusMessage = "Unable to launch share sheet") }
         }
+    }
+
+    private fun resolveEffectiveMime(fileName: String, storedMime: String?): String {
+        val ext = FilenameSanitizer.extensionOf(fileName)
+        if (FilenameSanitizer.isRecognizedExtension(ext)) {
+            if (storedMime.isNullOrBlank() ||
+                FilenameSanitizer.isGenericBinaryMime(storedMime) ||
+                FilenameSanitizer.isHtmlMime(storedMime)
+            ) {
+                return FilenameSanitizer.mimeTypeForExtension(ext)
+            }
+        }
+        return storedMime ?: "*/*"
     }
 
     fun tryOpenLocationInFilesApp(context: Context, record: LibraryRecord): Boolean {

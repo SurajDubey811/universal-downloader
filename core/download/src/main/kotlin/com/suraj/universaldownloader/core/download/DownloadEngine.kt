@@ -30,6 +30,7 @@ import com.suraj.universaldownloader.core.storage.DestinationUnavailableExceptio
 import com.suraj.universaldownloader.core.storage.InsufficientStorageException
 import com.suraj.universaldownloader.core.storage.StorageManager
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -45,6 +46,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -330,6 +332,27 @@ class DownloadEngine @Inject constructor(
             clearErrorReason = true,
         )
         kickQueue()
+    }
+
+    suspend fun resumeAllPaused() {
+        val pausedItems = repository.observeQueueItems().first()
+            .filter { it.state == DownloadState.PAUSED || it.state == DownloadState.AMBIGUOUS }
+        var resumedAny = false
+        for (item in pausedItems) {
+            val nextState = if (item.resolvedDownloadUrl != null) DownloadState.READY else DownloadState.PENDING
+            runCatching {
+                repository.transitionState(
+                    itemId = item.id,
+                    targetState = nextState,
+                    clearPauseReason = true,
+                    clearErrorReason = true,
+                )
+                resumedAny = true
+            }
+        }
+        if (resumedAny) {
+            kickQueue()
+        }
     }
 
     suspend fun retryItem(itemId: String) {
@@ -685,10 +708,10 @@ class DownloadEngine @Inject constructor(
                 return attemptSingleHttpTransfer(currentItem, settings, control)
             } catch (expired: LinkExpiredException) {
                 if (provider == null || linkRefreshCount >= MAX_LINK_REFRESHES) {
-                    throw IOException("Download link expired (HTTP ${expired.code}) and could not be refreshed")
+                    throw IOException(expired.detailMessage)
                 }
                 linkRefreshCount++
-                logger.i("Engine", "Refreshing expired link for ${currentItem.fileName} (HTTP ${expired.code})")
+                logger.i("Engine", "Refreshing expired link for ${currentItem.fileName} (${expired.reasonTag})")
                 repository.transitionState(
                     itemId = currentItem.id,
                     targetState = DownloadState.RESOLVING,
@@ -811,6 +834,14 @@ class DownloadEngine @Inject constructor(
                 }
 
                 val body = resp.body ?: throw RetryableTransferException("Empty HTTP response body")
+                val resolvedMimeRaw = resp.header("Content-Type")?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
+                if (expectsBinaryMedia(item.mediaType) && FilenameSanitizer.isHtmlMime(resolvedMimeRaw)) {
+                    throw LinkExpiredException(
+                        code = code,
+                        reasonTag = "HTML response",
+                        detailMessage = "Server returned an HTML web page instead of ${item.mediaType.name.lowercase()} media (link expired or blocked)",
+                    )
+                }
                 val responseETag = resp.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
                 val responseLastMod = resp.header("Last-Modified")?.trim()?.takeIf { it.isNotEmpty() }
                 val acceptRanges = resp.header("Accept-Ranges")?.lowercase()
@@ -876,12 +907,24 @@ class DownloadEngine @Inject constructor(
                     val dispositionName = FilenameSanitizer.parseContentDispositionFilename(
                         resp.header("Content-Disposition"),
                     )
-                    val resolvedMime = resp.header("Content-Type")?.substringBefore(';')?.trim()
-                    val improvedName = improveFileName(item.fileName, dispositionName, resolvedMime)
+                    val improvedName = improveFileName(
+                        currentName = item.fileName,
+                        dispositionName = dispositionName,
+                        mimeType = resolvedMimeRaw,
+                        fallbackUrl = downloadUrl,
+                        mediaType = item.mediaType,
+                    )
+                    val improvedExt = FilenameSanitizer.extensionOf(improvedName)
+                    val effectiveMime = chooseEffectiveMime(
+                        resolvedMime = resolvedMimeRaw,
+                        existingMime = item.mimeType,
+                        fileExtension = improvedExt,
+                        mediaType = item.mediaType,
+                    )
                     repository.updateTransferMetadata(
                         itemId = item.id,
                         fileName = improvedName,
-                        mimeType = resolvedMime ?: item.mimeType,
+                        mimeType = effectiveMime,
                         expectedSizeBytes = totalExpectedBytes,
                         eTag = responseETag,
                         lastModified = responseLastMod,
@@ -990,12 +1033,49 @@ class DownloadEngine @Inject constructor(
         outcome: TransferResult,
         settings: AppSettings,
     ) {
-        val verifying = repository.transitionState(
+        var verifying = repository.transitionState(
             itemId = item.id,
             targetState = DownloadState.VERIFYING,
             clearPauseReason = true,
         )
         val partFile = storageManager.partFileFor(verifying.id, verifying.partFilePath)
+        val prefixBuffer = ByteArray(512)
+        val prefixRead = runCatching {
+            FileInputStream(partFile).use { input -> input.read(prefixBuffer).coerceAtLeast(0) }
+        }.getOrDefault(0)
+        val sniffed = FilenameSanitizer.sniffMagicBytes(prefixBuffer, prefixRead)
+        if (sniffed?.isHtmlOrTextError == true && expectsBinaryMedia(verifying.mediaType)) {
+            storageManager.deletePartFileSafely(partFile)
+            throw IOException(
+                "Downloaded file was HTML/UTF-8 text instead of valid ${verifying.mediaType.name.lowercase()} media",
+            )
+        }
+
+        val currentExt = FilenameSanitizer.extensionOf(verifying.fileName)
+        if ((!FilenameSanitizer.isRecognizedExtension(currentExt) || FilenameSanitizer.isGenericBinaryMime(verifying.mimeType)) &&
+            sniffed != null &&
+            !sniffed.isHtmlOrTextError
+        ) {
+            val repairedName = if (FilenameSanitizer.isRecognizedExtension(currentExt)) {
+                verifying.fileName
+            } else {
+                FilenameSanitizer.sanitizeFileName("${verifying.fileName}.${sniffed.extension}")
+            }
+            val repairedMime = if (FilenameSanitizer.isGenericBinaryMime(verifying.mimeType) ||
+                FilenameSanitizer.isHtmlMime(verifying.mimeType)
+            ) {
+                sniffed.mimeType
+            } else {
+                verifying.mimeType
+            }
+            repository.updateTransferMetadata(
+                itemId = verifying.id,
+                fileName = repairedName,
+                mimeType = repairedMime,
+            )
+            verifying = verifying.copy(fileName = repairedName, mimeType = repairedMime)
+        }
+
         val needsMd5 = verifying.checksumAlgorithm.equals("MD5", ignoreCase = true)
         val hashes = storageManager.computeStagingHashes(partFile, computeMd5 = needsMd5)
 
@@ -1087,16 +1167,62 @@ class DownloadEngine @Inject constructor(
         return false
     }
 
+    private fun expectsBinaryMedia(mediaType: MediaType): Boolean =
+        mediaType == MediaType.VIDEO ||
+            mediaType == MediaType.IMAGE ||
+            mediaType == MediaType.GIF ||
+            mediaType == MediaType.AUDIO ||
+            mediaType == MediaType.ARCHIVE
+
+    private fun chooseEffectiveMime(
+        resolvedMime: String?,
+        existingMime: String?,
+        fileExtension: String,
+        mediaType: MediaType,
+    ): String? {
+        if (FilenameSanitizer.isRecognizedExtension(fileExtension)) {
+            val fromExt = FilenameSanitizer.mimeTypeForExtension(fileExtension)
+            if (resolvedMime.isNullOrBlank() ||
+                FilenameSanitizer.isGenericBinaryMime(resolvedMime) ||
+                (expectsBinaryMedia(mediaType) && FilenameSanitizer.isHtmlMime(resolvedMime))
+            ) {
+                return fromExt
+            }
+            return resolvedMime
+        }
+        return resolvedMime ?: existingMime
+    }
+
     private fun improveFileName(
         currentName: String,
         dispositionName: String?,
         mimeType: String?,
+        fallbackUrl: String? = null,
+        mediaType: MediaType = MediaType.OTHER,
     ): String {
         val base = dispositionName?.takeIf { it.isNotBlank() } ?: currentName
-        val ext = FilenameSanitizer.extensionOf(base)
-        if (ext.isNotEmpty()) return base
-        val guessedExt = FilenameSanitizer.extensionForMimeType(mimeType) ?: return base
-        return FilenameSanitizer.sanitizeFileName("$base.$guessedExt")
+        val baseExt = FilenameSanitizer.extensionOf(base)
+        if (FilenameSanitizer.isRecognizedExtension(baseExt)) return base
+
+        val currentExt = FilenameSanitizer.extensionOf(currentName)
+        if (FilenameSanitizer.isRecognizedExtension(currentExt)) {
+            return FilenameSanitizer.sanitizeFileName("$base.$currentExt")
+        }
+
+        val mimeExt = if (expectsBinaryMedia(mediaType) && FilenameSanitizer.isHtmlMime(mimeType)) {
+            null
+        } else {
+            FilenameSanitizer.extensionForMimeType(mimeType)
+        }
+        if (mimeExt != null) {
+            return FilenameSanitizer.sanitizeFileName("$base.$mimeExt")
+        }
+
+        val urlExt = fallbackUrl?.let { FilenameSanitizer.extensionOf(FilenameSanitizer.fileNameFromUrl(it, fallback = "")) }
+        if (FilenameSanitizer.isRecognizedExtension(urlExt)) {
+            return FilenameSanitizer.sanitizeFileName("$base.$urlExt")
+        }
+        return base
     }
 
     private fun parseContentRange(header: String?): ParsedContentRange? {
@@ -1141,7 +1267,11 @@ class DownloadEngine @Inject constructor(
     }
 
     private class PausedSignalException(val reason: String) : Exception(reason)
-    private class LinkExpiredException(val code: Int) : Exception("HTTP $code")
+    private class LinkExpiredException(
+        val code: Int,
+        val reasonTag: String = "HTTP $code",
+        val detailMessage: String = "Download link expired (HTTP $code) and could not be refreshed",
+    ) : Exception(detailMessage)
     private class RestartFromScratchException(val reason: String, val rangeSupported: Boolean?) : Exception(reason)
     private class RetryableTransferException(message: String, val retryAfterSeconds: Long? = null, cause: Throwable? = null) :
         IOException(message, cause)

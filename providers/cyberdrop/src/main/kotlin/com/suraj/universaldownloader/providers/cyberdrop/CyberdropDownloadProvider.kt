@@ -193,10 +193,17 @@ class CyberdropDownloadProvider internal constructor(
         }
 
         val rawName = infoObj["name"]?.jsonPrimitive?.contentOrNull ?: fileId
-        val safeName = FilenameSanitizer.sanitizeFileName(rawName)
-        val ext = FilenameSanitizer.extensionOf(safeName)
         val dlUrl = authObj["url"]?.jsonPrimitive?.contentOrNull
             ?: return ProviderResult.Failure(ProviderError.ParseError("Cyberdrop auth response missing download url"))
+        val cleanName = FilenameSanitizer.sanitizeFileName(rawName)
+        val rawExt = FilenameSanitizer.extensionOf(cleanName)
+        val dlExt = FilenameSanitizer.extensionOf(FilenameSanitizer.fileNameFromUrl(dlUrl))
+        val safeName = if (!FilenameSanitizer.isRecognizedExtension(rawExt) && FilenameSanitizer.isRecognizedExtension(dlExt)) {
+            FilenameSanitizer.sanitizeFileName("$cleanName.$dlExt")
+        } else {
+            cleanName
+        }
+        val ext = FilenameSanitizer.extensionOf(safeName)
         val sizeBytes = infoObj["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
         val thumb = infoObj["thumbnail_url"]?.jsonPrimitive?.contentOrNull
 

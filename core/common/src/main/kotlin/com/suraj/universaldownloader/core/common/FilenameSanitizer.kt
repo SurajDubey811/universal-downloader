@@ -81,29 +81,42 @@ object FilenameSanitizer {
 
     fun parseContentDispositionFilename(header: String?): String? {
         if (header.isNullOrBlank()) return null
-        val filenameStar = Regex("""filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;]+)""")
+        val filenameStarMatch = Regex("""filename\*\s*=\s*([^;]+)""", RegexOption.IGNORE_CASE)
             .find(header)
             ?.groupValues
             ?.getOrNull(1)
             ?.trim()
             ?.trim('"', '\'')
-        if (!filenameStar.isNullOrBlank()) {
+        if (!filenameStarMatch.isNullOrBlank()) {
+            // Strip RFC 5987 charset'language'value prefix (e.g., UTF-8''foo.mp4 or utf-8'en'foo.mp4)
+            val withoutCharset = Regex("""^[A-Za-z0-9._-]+'[A-Za-z0-9._-]*'(.*)$""")
+                .find(filenameStarMatch)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?: filenameStarMatch
             val decoded = try {
-                URLDecoder.decode(filenameStar, StandardCharsets.UTF_8)
+                URLDecoder.decode(withoutCharset, StandardCharsets.UTF_8)
             } catch (_: Exception) {
-                filenameStar
+                withoutCharset
+            }.trim()
+            if (decoded.isNotBlank() && !isCharsetToken(decoded)) {
+                return sanitizeFileName(decoded)
             }
-            return sanitizeFileName(decoded)
         }
 
-        val filenamePlain = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""")
+        val filenamePlain = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""", RegexOption.IGNORE_CASE)
             .find(header)
             ?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
             ?.trim()
-        if (!filenamePlain.isNullOrBlank()) {
+        if (!filenamePlain.isNullOrBlank() && !isCharsetToken(filenamePlain)) {
             return sanitizeFileName(filenamePlain)
         }
         return null
+    }
+
+    private fun isCharsetToken(value: String): Boolean {
+        val norm = value.trim().lowercase()
+        return norm in setOf("utf-8", "utf8", "iso-8859-1", "us-ascii", "ascii")
     }
 
     fun fileNameFromUrl(url: String, fallback: String = "download"): String {
@@ -150,36 +163,183 @@ object FilenameSanitizer {
             "webm" -> "video/webm"
             "mkv" -> "video/x-matroska"
             "mov" -> "video/quicktime"
+            "avi" -> "video/x-msvideo"
+            "3gp" -> "video/3gpp"
+            "ts" -> "video/mp2t"
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "gif" -> "image/gif"
             "webp" -> "image/webp"
+            "avif" -> "image/avif"
+            "heic" -> "image/heic"
+            "bmp" -> "image/bmp"
             "mp3" -> "audio/mpeg"
+            "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "ogg", "opus" -> "audio/ogg"
             "flac" -> "audio/flac"
             "wav" -> "audio/wav"
             "zip" -> "application/zip"
             "rar" -> "application/vnd.rar"
             "7z" -> "application/x-7z-compressed"
             "pdf" -> "application/pdf"
+            "html", "htm" -> "text/html"
+            "txt" -> "text/plain"
+            "json" -> "application/json"
             else -> "application/octet-stream"
         }
 
     fun extensionForMimeType(mimeType: String?): String? {
         val base = mimeType?.substringBefore(';')?.trim()?.lowercase() ?: return null
         return when (base) {
-            "video/mp4" -> "mp4"
+            "video/mp4", "video/x-m4v" -> "mp4"
             "video/webm" -> "webm"
             "video/quicktime" -> "mov"
             "video/x-matroska" -> "mkv"
+            "video/x-msvideo", "video/avi" -> "avi"
+            "video/3gpp" -> "3gp"
+            "video/mp2t" -> "ts"
             "image/jpeg", "image/jpg" -> "jpg"
             "image/png" -> "png"
             "image/gif" -> "gif"
             "image/webp" -> "webp"
+            "image/avif" -> "avif"
+            "image/heic" -> "heic"
+            "image/bmp" -> "bmp"
             "audio/mpeg" -> "mp3"
+            "audio/mp4", "audio/x-m4a" -> "m4a"
+            "audio/aac" -> "aac"
+            "audio/ogg" -> "ogg"
+            "audio/flac" -> "flac"
+            "audio/wav" -> "wav"
             "application/zip" -> "zip"
+            "application/vnd.rar", "application/x-rar-compressed" -> "rar"
+            "application/x-7z-compressed" -> "7z"
             "application/pdf" -> "pdf"
+            "text/html", "application/xhtml+xml" -> "html"
             "text/plain" -> "txt"
+            "application/json" -> "json"
             else -> null
         }
     }
+
+    fun isRecognizedExtension(extension: String?): Boolean {
+        val clean = extension?.trim()?.lowercase()?.removePrefix(".") ?: return false
+        if (clean.isEmpty()) return false
+        return clean in RECOGNIZED_EXTENSIONS
+    }
+
+    fun isGenericBinaryMime(mimeType: String?): Boolean {
+        val base = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return base.isEmpty() ||
+            base == "application/octet-stream" ||
+            base == "binary/octet-stream" ||
+            base == "*/*" ||
+            base == "application/x-download"
+    }
+
+    fun isHtmlMime(mimeType: String?): Boolean {
+        val base = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return base == "text/html" || base == "application/xhtml+xml"
+    }
+
+    data class SniffedContent(
+        val extension: String,
+        val mimeType: String,
+        val isHtmlOrTextError: Boolean = false,
+    )
+
+    /**
+     * Inspects magic bytes from the start of a downloaded file to catch HTML error pages
+     * saved under HTTP 200 and to restore missing extensions/MIME types for binary media.
+     */
+    fun sniffMagicBytes(headerBytes: ByteArray, length: Int): SniffedContent? {
+        if (length <= 0) return null
+        val n = length.coerceAtMost(headerBytes.size)
+        if (n >= 12 &&
+            headerBytes[4] == 'f'.code.toByte() &&
+            headerBytes[5] == 't'.code.toByte() &&
+            headerBytes[6] == 'y'.code.toByte() &&
+            headerBytes[7] == 'p'.code.toByte()
+        ) {
+            val brand = String(headerBytes, 8, 4, StandardCharsets.US_ASCII)
+            return if (brand == "qt  ") {
+                SniffedContent("mov", "video/quicktime")
+            } else {
+                SniffedContent("mp4", "video/mp4")
+            }
+        }
+        if (n >= 4 &&
+            headerBytes[0] == 0x1A.toByte() &&
+            headerBytes[1] == 0x45.toByte() &&
+            headerBytes[2] == 0xDF.toByte() &&
+            headerBytes[3] == 0xA3.toByte()
+        ) {
+            return SniffedContent("webm", "video/webm")
+        }
+        if (n >= 3 &&
+            headerBytes[0] == 0xFF.toByte() &&
+            headerBytes[1] == 0xD8.toByte() &&
+            headerBytes[2] == 0xFF.toByte()
+        ) {
+            return SniffedContent("jpg", "image/jpeg")
+        }
+        if (n >= 8 &&
+            headerBytes[0] == 0x89.toByte() &&
+            headerBytes[1] == 'P'.code.toByte() &&
+            headerBytes[2] == 'N'.code.toByte() &&
+            headerBytes[3] == 'G'.code.toByte()
+        ) {
+            return SniffedContent("png", "image/png")
+        }
+        if (n >= 6 &&
+            headerBytes[0] == 'G'.code.toByte() &&
+            headerBytes[1] == 'I'.code.toByte() &&
+            headerBytes[2] == 'F'.code.toByte() &&
+            headerBytes[3] == '8'.code.toByte()
+        ) {
+            return SniffedContent("gif", "image/gif")
+        }
+        if (n >= 12 &&
+            headerBytes[0] == 'R'.code.toByte() &&
+            headerBytes[1] == 'I'.code.toByte() &&
+            headerBytes[2] == 'F'.code.toByte() &&
+            headerBytes[3] == 'F'.code.toByte() &&
+            headerBytes[8] == 'W'.code.toByte() &&
+            headerBytes[9] == 'E'.code.toByte() &&
+            headerBytes[10] == 'B'.code.toByte() &&
+            headerBytes[11] == 'P'.code.toByte()
+        ) {
+            return SniffedContent("webp", "image/webp")
+        }
+        if (n >= 4 &&
+            headerBytes[0] == 'P'.code.toByte() &&
+            headerBytes[1] == 'K'.code.toByte() &&
+            headerBytes[2] == 0x03.toByte() &&
+            headerBytes[3] == 0x04.toByte()
+        ) {
+            return SniffedContent("zip", "application/zip")
+        }
+        if (n >= 5 && String(headerBytes, 0, 5, StandardCharsets.US_ASCII) == "%PDF-") {
+            return SniffedContent("pdf", "application/pdf")
+        }
+        val asciiPrefix = String(headerBytes, 0, n.coerceAtMost(256), StandardCharsets.UTF_8)
+            .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            .lowercase()
+        if (asciiPrefix.startsWith("<!doctype html") ||
+            asciiPrefix.startsWith("<html") ||
+            asciiPrefix.startsWith("<head") ||
+            asciiPrefix.startsWith("<?xml")
+        ) {
+            return SniffedContent("html", "text/html", isHtmlOrTextError = true)
+        }
+        return null
+    }
+
+    private val RECOGNIZED_EXTENSIONS = setOf(
+        "mp4", "m4v", "webm", "mkv", "mov", "avi", "3gp", "ts",
+        "jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "bmp",
+        "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav",
+        "zip", "rar", "7z", "pdf", "html", "htm", "txt", "json",
+    )
 }

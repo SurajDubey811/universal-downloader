@@ -176,7 +176,10 @@ class EromeDownloadProvider @Inject constructor(
                 val albumTitle = FilenameSanitizer.sanitizeFolderSegment(rawTitle, fallback = albumId)
 
                 val mediaItems = linkedMapOf<String, ResolvedMediaItem>()
-                val mediaHeaders = mapOf("Referer" to normalizedUrl)
+                val mediaHeaders = mapOf(
+                    "Referer" to normalizedUrl,
+                    "Origin" to "https://www.erome.com",
+                )
 
                 // Videos + poster thumbnails
                 for (videoEl in doc.select(".media-group .video video, video")) {
@@ -185,8 +188,14 @@ class EromeDownloadProvider @Inject constructor(
                         val mediaUrl = sourceEl.attr("abs:src").trim()
                         if (mediaUrl.isBlank() || !UrlValidator.isValidHttpUrl(mediaUrl)) continue
                         if (mediaItems.containsKey(mediaUrl)) continue
-                        val fileName = FilenameSanitizer.fileNameFromUrl(mediaUrl, fallback = "video.mp4")
-                        val ext = FilenameSanitizer.extensionOf(fileName).ifEmpty { "mp4" }
+                        val rawName = FilenameSanitizer.fileNameFromUrl(mediaUrl, fallback = "video.mp4")
+                        val rawExt = FilenameSanitizer.extensionOf(rawName)
+                        val ext = if (FilenameSanitizer.isRecognizedExtension(rawExt)) rawExt else "mp4"
+                        val fileName = if (FilenameSanitizer.isRecognizedExtension(rawExt)) {
+                            rawName
+                        } else {
+                            FilenameSanitizer.sanitizeFileName("$rawName.$ext")
+                        }
                         mediaItems[mediaUrl] = ResolvedMediaItem(
                             providerId = ProviderId.EROME,
                             providerFileId = runCatching { URI(mediaUrl).path }.getOrNull(),
@@ -208,8 +217,14 @@ class EromeDownloadProvider @Inject constructor(
                     val rawSrc = imgEl.attr("abs:data-src").ifBlank { imgEl.attr("abs:src") }.trim()
                     if (rawSrc.isBlank() || !UrlValidator.isValidHttpUrl(rawSrc)) continue
                     if (mediaItems.containsKey(rawSrc)) continue
-                    val fileName = FilenameSanitizer.fileNameFromUrl(rawSrc, fallback = "image.jpg")
-                    val ext = FilenameSanitizer.extensionOf(fileName)
+                    val rawName = FilenameSanitizer.fileNameFromUrl(rawSrc, fallback = "image.jpg")
+                    val rawExt = FilenameSanitizer.extensionOf(rawName)
+                    val ext = if (FilenameSanitizer.isRecognizedExtension(rawExt)) rawExt else "jpg"
+                    val fileName = if (FilenameSanitizer.isRecognizedExtension(rawExt)) {
+                        rawName
+                    } else {
+                        FilenameSanitizer.sanitizeFileName("$rawName.$ext")
+                    }
                     val type = MediaType.fromExtensionOrMime(ext)
                     mediaItems[rawSrc] = ResolvedMediaItem(
                         providerId = ProviderId.EROME,

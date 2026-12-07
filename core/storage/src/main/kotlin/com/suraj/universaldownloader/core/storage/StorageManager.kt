@@ -196,9 +196,22 @@ class StorageManager @Inject constructor(
         }
         val sourceSize = partFile.length()
         val safeName = FilenameSanitizer.sanitizeFileName(item.fileName, fallback = "download")
-        val mimeType = item.mimeType ?: FilenameSanitizer.mimeTypeForExtension(
-            FilenameSanitizer.extensionOf(safeName),
-        )
+        val fileExt = FilenameSanitizer.extensionOf(safeName)
+        val mimeType = when {
+            FilenameSanitizer.isRecognizedExtension(fileExt) -> {
+                val fromExt = FilenameSanitizer.mimeTypeForExtension(fileExt)
+                if (item.mimeType.isNullOrBlank() ||
+                    FilenameSanitizer.isGenericBinaryMime(item.mimeType) ||
+                    FilenameSanitizer.isHtmlMime(item.mimeType)
+                ) {
+                    fromExt
+                } else {
+                    item.mimeType!!.substringBefore(';').trim()
+                }
+            }
+            !item.mimeType.isNullOrBlank() -> item.mimeType!!.substringBefore(';').trim()
+            else -> "application/octet-stream"
+        }
         val folderSegments = buildSubfolderSegments(item, settings.organisationScheme)
 
         val rootUri = item.destinationRootUri ?: settings.destinationTreeUri
@@ -291,7 +304,7 @@ class StorageManager @Inject constructor(
             }
             return CommittedDestination(
                 destinationUri = targetDoc.uri.toString(),
-                finalFileName = finalName,
+                finalFileName = targetDoc.name ?: finalName,
                 finalSizeBytes = sourceSize,
             )
         } catch (t: Throwable) {

@@ -68,6 +68,13 @@ fun QueueScreen(
                 ) {
                     Text("Pause All")
                 }
+                FilledTonalButton(
+                    onClick = viewModel::resumeAll,
+                    enabled = state.paused.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Resume All")
+                }
                 OutlinedButton(
                     onClick = viewModel::retryAllFailed,
                     enabled = state.failedOrInterrupted.isNotEmpty(),

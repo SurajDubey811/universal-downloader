@@ -567,6 +567,80 @@ class DownloadEngineIntegrationTest {
         assertTrue("Max concurrent observed was ${maxObserved.get()}", maxObserved.get() <= 2)
     }
 
+    @Test
+    fun `rejects HTML UTF-8 error response and restores MP4 extension from magic bytes`() = runBlocking {
+        val mp4Payload = byteArrayOf(
+            0x00, 0x00, 0x00, 0x18,
+            'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+            'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0x00, 0x00, 0x02, 0x00,
+        )
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p == "/fake-html-video" || p.startsWith("/refreshed_") -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "text/html; charset=utf-8")
+                        .setBody("<!DOCTYPE html><html><body>Access denied</body></html>")
+                    p == "/fake-html-nomime" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/octet-stream")
+                        .setBody("  <html><body>Hotlink blocked</body></html>")
+                    p == "/stream-no-ext" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/octet-stream")
+                        .setHeader("Content-Disposition", "attachment; filename=\"stream_item\"")
+                        .setBody(Buffer().write(mp4Payload))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val htmlItem = ResolvedMediaItem(
+            providerId = ProviderId.DIRECT,
+            originalUrl = server.url("/fake-html-video").toString(),
+            downloadUrl = server.url("/fake-html-video").toString(),
+            filename = "broken_video.mp4",
+            mediaType = MediaType.VIDEO,
+        )
+        val htmlQueued = engine.enqueueResolvedItems(listOf(htmlItem), null, null)
+        val failedHtml = waitUntilTerminal(htmlQueued.itemIds.first())
+        assertEquals(DownloadState.FAILED, failedHtml.state)
+        assertTrue(
+            "Expected HTML error reason, got: ${failedHtml.errorReason}",
+            failedHtml.errorReason?.contains("HTML", ignoreCase = true) == true,
+        )
+
+        val htmlMagicItem = ResolvedMediaItem(
+            providerId = ProviderId.DIRECT,
+            originalUrl = server.url("/fake-html-nomime").toString(),
+            downloadUrl = server.url("/fake-html-nomime").toString(),
+            filename = "broken_nomime.mp4",
+            mediaType = MediaType.VIDEO,
+        )
+        val htmlMagicQueued = engine.enqueueResolvedItems(listOf(htmlMagicItem), null, null)
+        val failedMagic = waitUntilTerminal(htmlMagicQueued.itemIds.first())
+        assertEquals(DownloadState.FAILED, failedMagic.state)
+        assertTrue(
+            "Expected HTML/UTF-8 error reason, got: ${failedMagic.errorReason}",
+            failedMagic.errorReason?.contains("HTML", ignoreCase = true) == true,
+        )
+
+        val mp4NoExtItem = ResolvedMediaItem(
+            providerId = ProviderId.DIRECT,
+            originalUrl = server.url("/stream-no-ext").toString(),
+            downloadUrl = server.url("/stream-no-ext").toString(),
+            filename = "stream_item",
+            mediaType = MediaType.VIDEO,
+        )
+        val mp4Queued = engine.enqueueResolvedItems(listOf(mp4NoExtItem), null, null)
+        val doneMp4 = waitUntilTerminal(mp4Queued.itemIds.first())
+        assertEquals(DownloadState.COMPLETED, doneMp4.state)
+        assertEquals("stream_item.mp4", doneMp4.fileName)
+        assertEquals("video/mp4", doneMp4.mimeType)
+    }
+
     private class FakeDeviceConditionChecker : DeviceConditionChecker {
         val snapshot = MutableStateFlow(NetworkSnapshot(isOnline = true, isUnmetered = true, isMetered = false))
         override val networkState = snapshot

@@ -78,11 +78,11 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
   -p /Users/suraj/Projects/universal-android-downloader \
   :core:common:test :core:model:test testDebugUnitTest compileDebugAndroidTestKotlin lintDebug --no-daemon
 ```
-Observed Test XML Results (`49` test methods across `13` test suites, `0` failures, `0` errors, `0` skipped — deterministic JVM & `MockWebServer` / Robolectric fixtures):
+Observed Test XML Results (`51` test methods across `13` test suites, `0` failures, `0` errors, `0` skipped — deterministic JVM & `MockWebServer` / Robolectric fixtures):
 - `:app:testDebugUnitTest` (`LifecycleAndWorkRecoveryTest`): **5 passed** (`0` fail, `0` skipped — includes `DownloadForegroundService` denied-notification `startForeground` regression, album enqueue recovery, and `MainActivity` launch tests)
-- `:core:common:test` (`CommonUtilitiesTest`): **4 passed** (`0` fail, `0` skipped)
+- `:core:common:test` (`CommonUtilitiesTest`): **5 passed** (`0` fail, `0` skipped — includes RFC 5987 filename parsing and MP4/HTML magic-byte sniffing)
 - `:core:database:testDebugUnitTest` (`DownloadDaoTest`): **4 passed** (`0` fail, `0` skipped)
-- `:core:download:testDebugUnitTest` (`DownloadEngineIntegrationTest` 10, `DatabaseAndPaginationTest` 3, `MegaCtrStreamDecoderTest` 2): **15 passed** (`0` fail, `0` skipped)
+- `:core:download:testDebugUnitTest` (`DownloadEngineIntegrationTest` 11, `DatabaseAndPaginationTest` 3, `MegaCtrStreamDecoderTest` 2): **16 passed** (`0` fail, `0` skipped — includes HTML UTF-8 response rejection & MP4 extension/MIME restoration)
 - `:core:model:test` (`DownloadStateMachineTest`): **4 passed** (`0` fail, `0` skipped)
 - `:providers:bunkr:testDebugUnitTest` (`BunkrDownloadProviderTest`): **4 passed** (`0` fail, `0` skipped)
 - `:providers:cyberdrop:testDebugUnitTest` (`CyberdropDownloadProviderTest`): **3 passed** (`0` fail, `0` skipped)
@@ -113,8 +113,8 @@ JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
 
 | Artifact | Path | Size | SHA-256 | Signature Status |
 | --- | --- | --- | --- | --- |
-| **Debug APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/debug/app-debug.apk` | `21,549,699` bytes (21M) | `ef21664358073b4d0e5374a390fbcf72f860c9bc027f215bae65ae80089cbeec` | Signed with Android Debug key (`apksigner verify` passed; SHA-256 `df6bbd9d55e1d5a087c1e9f06b9528a4deb534b191f1e6299246c6cf9cd111f0`) |
-| **Release APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/release/app-release-unsigned.apk` | `2,217,875` bytes (2.1M) | `ce157c84cfa926d3d1c42a0cd07bebf26c7b1bd4cdd40988672d512c53af90fa` | R8-minified + resource-shrunk, **unsigned** (no `release-keystore.properties` created for security) |
+| **Debug APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/debug/app-debug.apk` | `21,549,699` bytes (21M) | `ec229856d103f7057c7b8a2976b01e5f1daa3c739aaea7989c87471ffaadba55` | Signed with Android Debug key (`apksigner verify` passed; SHA-256 `df6bbd9d55e1d5a087c1e9f06b9528a4deb534b191f1e6299246c6cf9cd111f0`) |
+| **Release APK** | `/Users/suraj/Projects/universal-android-downloader/app/build/outputs/apk/release/app-release-unsigned.apk` | `2,217,875` bytes (2.1M) | `481d372c57a44fe57774a73195c190709bf98d49d4b7b663639bdd362bf2f79d` | R8-minified + resource-shrunk, **unsigned** (no `release-keystore.properties` created for security) |
 
 ### Signing a Production Release Build
 Create `/Users/suraj/Projects/universal-android-downloader/release-keystore.properties` (git-ignored; never commit keystores):
