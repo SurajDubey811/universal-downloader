@@ -39,9 +39,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -51,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -292,37 +295,74 @@ class DownloadEngine @Inject constructor(
         return@withContext EnqueueOutcome.Queued(insertedIds, skippedDuplicates)
     }
 
-    suspend fun pauseItem(itemId: String, reason: String = USER_PAUSE_REASON) {
+    suspend fun pauseItem(itemId: String, reason: String = USER_PAUSE_REASON) = withContext(dispatchers.io) {
+        pauseItemInternal(itemId, reason)
+        if (reason == USER_PAUSE_REASON) {
+            kickQueue()
+        }
+    }
+
+    private suspend fun pauseItemInternal(itemId: String, reason: String) {
         val current = repository.getById(itemId) ?: return
         if (!current.state.canPause) return
+        val runningJob = activeJobs[itemId]
         controls[itemId]?.let {
             it.pauseRequested.set(true)
             it.activeCall?.cancel()
         }
-        activeJobs[itemId]?.cancel()
-        runCatching {
-            repository.transitionState(
-                itemId = itemId,
-                targetState = DownloadState.PAUSED,
-                pauseReason = reason,
-            )
-        }
-    }
-
-    suspend fun pauseAllActive(reason: String = USER_PAUSE_REASON) {
-        val items = repository.getNextQueuedBatch(100) +
-            activeJobs.keys.mapNotNull { repository.getById(it) }
-        for (item in items.distinctBy { it.id }) {
-            if (item.state.canPause) {
-                pauseItem(item.id, reason)
+        runningJob?.cancel()
+        withTimeoutOrNull(1_500L) { runningJob?.join() }
+        activeJobs.remove(itemId, runningJob)
+        withContext(NonCancellable) {
+            val latest = repository.getById(itemId)
+            if (latest != null && latest.state.canPause) {
+                val partLen = storageManager.partFileFor(itemId, latest.partFilePath)
+                    .takeIf { it.exists() }?.length()
+                if (partLen != null && partLen > latest.downloadedBytes) {
+                    repository.updateProgress(itemId, partLen, 0L, latest.expectedSizeBytes)
+                }
+                runCatching {
+                    repository.transitionState(
+                        itemId = itemId,
+                        targetState = DownloadState.PAUSED,
+                        pauseReason = reason,
+                    )
+                }
             }
         }
     }
 
-    suspend fun resumeItem(itemId: String) {
-        val item = repository.getById(itemId) ?: return
+    suspend fun pauseAllActive(reason: String = USER_PAUSE_REASON) = withContext(dispatchers.io) {
+        val toPauseIds = dispatchMutex.withLock {
+            // Pause queued/pending items first so cancelled active workers cannot trigger kickQueue on them.
+            val queued = repository.getNextQueuedBatch(500)
+            for (item in queued) {
+                if (!activeJobs.containsKey(item.id) && item.state.canPause) {
+                    runCatching {
+                        repository.transitionState(
+                            itemId = item.id,
+                            targetState = DownloadState.PAUSED,
+                            pauseReason = reason,
+                        )
+                    }
+                }
+            }
+            activeJobs.keys.toList()
+        }
+        for (id in toPauseIds) {
+            pauseItemInternal(id, reason)
+        }
+    }
+
+    suspend fun resumeItem(itemId: String) = withContext(dispatchers.io) {
+        val runningJob = activeJobs[itemId]
+        if (runningJob != null && runningJob.isCancelled) {
+            withTimeoutOrNull(1_500L) { runningJob.join() }
+            activeJobs.remove(itemId, runningJob)
+        }
+        val item = repository.getById(itemId) ?: return@withContext
         if (!item.state.canResume && item.state != DownloadState.AMBIGUOUS && item.state != DownloadState.FAILED) {
-            return
+            return@withContext
         }
         val nextState = if (item.resolvedDownloadUrl != null) DownloadState.READY else DownloadState.PENDING
         repository.transitionState(
@@ -334,11 +374,16 @@ class DownloadEngine @Inject constructor(
         kickQueue()
     }
 
-    suspend fun resumeAllPaused() {
+    suspend fun resumeAllPaused() = withContext(dispatchers.io) {
         val pausedItems = repository.observeQueueItems().first()
             .filter { it.state == DownloadState.PAUSED || it.state == DownloadState.AMBIGUOUS }
         var resumedAny = false
         for (item in pausedItems) {
+            val oldJob = activeJobs[item.id]
+            if (oldJob != null && oldJob.isCancelled) {
+                withTimeoutOrNull(1_500L) { oldJob.join() }
+                activeJobs.remove(item.id, oldJob)
+            }
             val nextState = if (item.resolvedDownloadUrl != null) DownloadState.READY else DownloadState.PENDING
             runCatching {
                 repository.transitionState(
@@ -355,9 +400,14 @@ class DownloadEngine @Inject constructor(
         }
     }
 
-    suspend fun retryItem(itemId: String) {
-        val item = repository.getById(itemId) ?: return
-        if (!item.state.canRetry) return
+    suspend fun retryItem(itemId: String) = withContext(dispatchers.io) {
+        val runningJob = activeJobs[itemId]
+        if (runningJob != null && runningJob.isCancelled) {
+            withTimeoutOrNull(1_500L) { runningJob.join() }
+            activeJobs.remove(itemId, runningJob)
+        }
+        val item = repository.getById(itemId) ?: return@withContext
+        if (!item.state.canRetry) return@withContext
         val nextState = if (item.resolvedDownloadUrl != null) DownloadState.READY else DownloadState.PENDING
         repository.transitionState(
             itemId = itemId,
@@ -369,32 +419,53 @@ class DownloadEngine @Inject constructor(
         kickQueue()
     }
 
-    suspend fun retryAllFailed() {
+    suspend fun retryAllFailed() = withContext(dispatchers.io) {
         val all = repository.getRetryableItems()
+        var retriedAny = false
         for (item in all) {
-            if (item.state.canRetry) retryItem(item.id)
+            if (item.state.canRetry) {
+                val nextState = if (item.resolvedDownloadUrl != null) DownloadState.READY else DownloadState.PENDING
+                runCatching {
+                    repository.transitionState(
+                        itemId = item.id,
+                        targetState = nextState,
+                        retryCount = 0,
+                        clearPauseReason = true,
+                        clearErrorReason = true,
+                    )
+                    retriedAny = true
+                }
+            }
+        }
+        if (retriedAny) {
+            kickQueue()
         }
     }
 
-    suspend fun cancelItem(itemId: String) {
-        val current = repository.getById(itemId) ?: return
-        if (!current.state.canCancel) return
+    suspend fun cancelItem(itemId: String) = withContext(dispatchers.io) {
+        val current = repository.getById(itemId) ?: return@withContext
+        if (!current.state.canCancel) return@withContext
+        val runningJob = activeJobs[itemId]
         controls[itemId]?.let {
             it.cancelRequested.set(true)
             it.activeCall?.cancel()
         }
-        activeJobs[itemId]?.cancel()
+        runningJob?.cancel()
+        withTimeoutOrNull(1_500L) { runningJob?.join() }
+        activeJobs.remove(itemId, runningJob)
         val partFile = storageManager.partFileFor(itemId, current.partFilePath)
         storageManager.deletePartFileSafely(partFile)
         ephemeralHeaders.remove(itemId)
-        runCatching {
-            repository.transitionState(
-                itemId = itemId,
-                targetState = DownloadState.CANCELLED,
-                downloadedBytes = 0L,
-                clearPauseReason = true,
-                recordHistoryReason = "Cancelled by user",
-            )
+        withContext(NonCancellable) {
+            runCatching {
+                repository.transitionState(
+                    itemId = itemId,
+                    targetState = DownloadState.CANCELLED,
+                    downloadedBytes = 0L,
+                    clearPauseReason = true,
+                    recordHistoryReason = "Cancelled by user",
+                )
+            }
         }
         kickQueue()
     }
@@ -431,9 +502,9 @@ class DownloadEngine @Inject constructor(
                     try {
                         processItem(candidate.id, control)
                     } finally {
-                        activeJobs.remove(candidate.id)
-                        controls.remove(candidate.id)
-                        kickQueue()
+                        activeJobs.remove(candidate.id, coroutineContext[Job])
+                        controls.remove(candidate.id, control)
+                        scope.launch { kickQueue() }
                     }
                 }
                 activeJobs[candidate.id] = job
@@ -442,13 +513,9 @@ class DownloadEngine @Inject constructor(
     }
 
     suspend fun pauseActiveItemsForCondition(reason: String, settings: AppSettings) {
-        val activeIds = activeJobs.keys.toList()
-        for (id in activeIds) {
-            pauseItem(id, reason)
-        }
-        val queued = repository.getNextQueuedBatch(200)
+        val queued = repository.getNextQueuedBatch(500)
         for (item in queued) {
-            if (item.state.canPause) {
+            if (!activeJobs.containsKey(item.id) && item.state.canPause) {
                 runCatching {
                     repository.transitionState(
                         itemId = item.id,
@@ -457,6 +524,10 @@ class DownloadEngine @Inject constructor(
                     )
                 }
             }
+        }
+        val activeIds = activeJobs.keys.toList()
+        for (id in activeIds) {
+            pauseItemInternal(id, reason)
         }
         if (activeIds.isNotEmpty() || queued.isNotEmpty()) {
             serviceController.scheduleDeferredRecovery(settings)
@@ -533,77 +604,83 @@ class DownloadEngine @Inject constructor(
 
             verifyAndCommit(item, transferOutcome, settings)
         } catch (e: PausedSignalException) {
-            if (repository.getById(itemId)?.state?.canPause == true) {
-                runCatching {
-                    repository.transitionState(
-                        itemId = itemId,
-                        targetState = DownloadState.PAUSED,
-                        pauseReason = e.reason,
-                    )
-                }
-            }
-        } catch (e: CancellationException) {
-            if (control.cancelRequested.get()) {
-                val partFile = storageManager.partFileFor(itemId, item.partFilePath)
-                storageManager.deletePartFileSafely(partFile)
-            } else if (control.pauseRequested.get()) {
-                val current = repository.getById(itemId)
-                if (current != null && current.state.canPause) {
+            withContext(NonCancellable) {
+                if (controls[itemId] === control && repository.getById(itemId)?.state?.canPause == true) {
                     runCatching {
                         repository.transitionState(
                             itemId = itemId,
                             targetState = DownloadState.PAUSED,
-                            pauseReason = USER_PAUSE_REASON,
+                            pauseReason = e.reason,
                         )
                     }
                 }
-            } else {
-                // Unexpected cancellation (e.g. service killed): mark ambiguous if bytes written
-                val current = repository.getById(itemId)
-                if (current != null && current.state == DownloadState.DOWNLOADING) {
-                    runCatching {
-                        repository.transitionState(
-                            itemId = itemId,
-                            targetState = DownloadState.AMBIGUOUS,
-                            pauseReason = "Transfer interrupted; partial data retained for safe check",
-                        )
+            }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                if (control.cancelRequested.get()) {
+                    val partFile = storageManager.partFileFor(itemId, item.partFilePath)
+                    storageManager.deletePartFileSafely(partFile)
+                } else if (control.pauseRequested.get()) {
+                    val current = repository.getById(itemId)
+                    if (controls[itemId] === control && current != null && current.state.canPause) {
+                        runCatching {
+                            repository.transitionState(
+                                itemId = itemId,
+                                targetState = DownloadState.PAUSED,
+                                pauseReason = USER_PAUSE_REASON,
+                            )
+                        }
+                    }
+                } else {
+                    // Unexpected cancellation (e.g. service killed): mark ambiguous if bytes written
+                    val current = repository.getById(itemId)
+                    if (controls[itemId] === control && current != null && current.state == DownloadState.DOWNLOADING) {
+                        runCatching {
+                            repository.transitionState(
+                                itemId = itemId,
+                                targetState = DownloadState.AMBIGUOUS,
+                                pauseReason = "Transfer interrupted; partial data retained for safe check",
+                            )
+                        }
                     }
                 }
             }
         } catch (e: Throwable) {
-            if (control.pauseRequested.get()) {
-                val current = repository.getById(itemId)
-                if (current != null && current.state.canPause) {
+            withContext(NonCancellable) {
+                if (control.pauseRequested.get()) {
+                    val current = repository.getById(itemId)
+                    if (controls[itemId] === control && current != null && current.state.canPause) {
+                        runCatching {
+                            repository.transitionState(
+                                itemId = itemId,
+                                targetState = DownloadState.PAUSED,
+                                pauseReason = USER_PAUSE_REASON,
+                            )
+                        }
+                    }
+                    return@withContext
+                }
+                if (control.cancelRequested.get()) return@withContext
+
+                val message = e.message ?: e.javaClass.simpleName
+                logger.e("Engine", "Download failed for ${item.fileName}: $message", source = item.originalUrl, throwable = e)
+                val current = repository.getById(itemId) ?: return@withContext
+                if (current.state != DownloadState.FAILED && current.state != DownloadState.COMPLETED && current.state != DownloadState.CANCELLED) {
                     runCatching {
                         repository.transitionState(
                             itemId = itemId,
-                            targetState = DownloadState.PAUSED,
-                            pauseReason = USER_PAUSE_REASON,
+                            targetState = DownloadState.FAILED,
+                            errorReason = message,
+                            recordHistoryReason = message,
                         )
                     }
-                }
-                return
-            }
-            if (control.cancelRequested.get()) return
-
-            val message = e.message ?: e.javaClass.simpleName
-            logger.e("Engine", "Download failed for ${item.fileName}: $message", source = item.originalUrl, throwable = e)
-            val current = repository.getById(itemId) ?: return
-            if (current.state != DownloadState.FAILED && current.state != DownloadState.COMPLETED && current.state != DownloadState.CANCELLED) {
-                runCatching {
-                    repository.transitionState(
-                        itemId = itemId,
-                        targetState = DownloadState.FAILED,
-                        errorReason = message,
-                        recordHistoryReason = message,
+                    notifier.notifyOutcome(
+                        title = "Download failed: ${item.fileName}",
+                        message = message,
+                        notificationsEnabled = settings.notificationsEnabled,
+                        idSeed = item.id.hashCode(),
                     )
                 }
-                notifier.notifyOutcome(
-                    title = "Download failed: ${item.fileName}",
-                    message = message,
-                    notificationsEnabled = settings.notificationsEnabled,
-                    idSeed = item.id.hashCode(),
-                )
             }
         }
     }
@@ -983,6 +1060,10 @@ class DownloadEngine @Inject constructor(
                         body.byteStream().use { input ->
                             while (true) {
                                 if (control.pauseRequested.get()) {
+                                    runCatching { raf.fd.sync() }
+                                    withContext(NonCancellable) {
+                                        repository.updateProgress(item.id, written, 0L, totalExpectedBytes)
+                                    }
                                     throw PausedSignalException(USER_PAUSE_REASON)
                                 }
                                 if (control.cancelRequested.get()) {
@@ -991,7 +1072,13 @@ class DownloadEngine @Inject constructor(
                                 val read = try {
                                     input.read(buffer)
                                 } catch (e: IOException) {
-                                    if (control.pauseRequested.get()) throw PausedSignalException(USER_PAUSE_REASON)
+                                    if (control.pauseRequested.get()) {
+                                        runCatching { raf.fd.sync() }
+                                        withContext(NonCancellable) {
+                                            repository.updateProgress(item.id, written, 0L, totalExpectedBytes)
+                                        }
+                                        throw PausedSignalException(USER_PAUSE_REASON)
+                                    }
                                     if (control.cancelRequested.get()) throw CancellationException("Cancelled")
                                     throw RetryableTransferException("Stream interrupted: ${e.message}", cause = e)
                                 }
@@ -1200,11 +1287,19 @@ class DownloadEngine @Inject constructor(
         fallbackUrl: String? = null,
         mediaType: MediaType = MediaType.OTHER,
     ): String {
-        val base = dispositionName?.takeIf { it.isNotBlank() } ?: currentName
+        val cleanCurrent = currentName.takeIf { FilenameSanitizer.isMeaningfulFilename(it) }
+            ?: fallbackUrl?.let { FilenameSanitizer.fileNameFromUrl(it, fallback = "download") }
+            ?: "download"
+        val validDisposition = dispositionName?.takeIf { candidate ->
+            FilenameSanitizer.isMeaningfulFilename(candidate) &&
+                (!FilenameSanitizer.isGenericPlaceholderName(candidate) ||
+                    FilenameSanitizer.isGenericPlaceholderName(cleanCurrent))
+        }
+        val base = validDisposition ?: cleanCurrent
         val baseExt = FilenameSanitizer.extensionOf(base)
         if (FilenameSanitizer.isRecognizedExtension(baseExt)) return base
 
-        val currentExt = FilenameSanitizer.extensionOf(currentName)
+        val currentExt = FilenameSanitizer.extensionOf(cleanCurrent)
         if (FilenameSanitizer.isRecognizedExtension(currentExt)) {
             return FilenameSanitizer.sanitizeFileName("$base.$currentExt")
         }

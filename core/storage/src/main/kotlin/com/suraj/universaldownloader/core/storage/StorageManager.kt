@@ -195,7 +195,18 @@ class StorageManager @Inject constructor(
             throw IOException("Staging file does not exist: ${partFile.absolutePath}")
         }
         val sourceSize = partFile.length()
-        val safeName = FilenameSanitizer.sanitizeFileName(item.fileName, fallback = "download")
+        val rawSafeName = FilenameSanitizer.sanitizeFileName(item.fileName, fallback = "download")
+        val safeName = if (FilenameSanitizer.isMeaningfulFilename(rawSafeName)) {
+            rawSafeName
+        } else {
+            val existingExt = FilenameSanitizer.extensionOf(rawSafeName)
+            val fallbackBase = FilenameSanitizer.fileNameFromUrl(item.resolvedDownloadUrl ?: item.originalUrl, fallback = "download")
+            if (FilenameSanitizer.isRecognizedExtension(existingExt) && !FilenameSanitizer.isRecognizedExtension(FilenameSanitizer.extensionOf(fallbackBase))) {
+                FilenameSanitizer.sanitizeFileName("$fallbackBase.$existingExt")
+            } else {
+                fallbackBase
+            }
+        }
         val fileExt = FilenameSanitizer.extensionOf(safeName)
         val mimeType = when {
             FilenameSanitizer.isRecognizedExtension(fileExt) -> {

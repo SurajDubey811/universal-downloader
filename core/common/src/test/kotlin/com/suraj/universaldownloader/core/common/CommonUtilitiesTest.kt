@@ -50,6 +50,14 @@ class CommonUtilitiesTest {
         assertNull(
             FilenameSanitizer.parseContentDispositionFilename("attachment; filename=\"UTF-8\""),
         )
+        assertNull(
+            FilenameSanitizer.parseContentDispositionFilename("attachment; filename=\"\""),
+        )
+        assertNull(
+            FilenameSanitizer.parseContentDispositionFilename("attachment; filename=\"???\""),
+        )
+        assertEquals("fallback.mp4", FilenameSanitizer.sanitizeFileName("???///\"\"", fallback = "fallback.mp4"))
+        assertFalse(FilenameSanitizer.isMeaningfulFilename("_.mp4"))
     }
 
     @Test

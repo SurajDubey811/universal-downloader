@@ -23,7 +23,7 @@ object FilenameSanitizer {
             .replace(MULTI_UNDERSCORE, "_")
             .trim(' ', '.')
 
-        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == ".." || !hasMeaningfulChars(cleaned)) {
             cleaned = fallback
         }
 
@@ -98,20 +98,51 @@ object FilenameSanitizer {
                 URLDecoder.decode(withoutCharset, StandardCharsets.UTF_8)
             } catch (_: Exception) {
                 withoutCharset
-            }.trim()
-            if (decoded.isNotBlank() && !isCharsetToken(decoded)) {
+            }.trim().trim('"', '\'')
+            if (isMeaningfulFilename(decoded)) {
                 return sanitizeFileName(decoded)
             }
         }
 
-        val filenamePlain = Regex("""filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)""", RegexOption.IGNORE_CASE)
+        val filenameQuoted = Regex("""filename\s*=\s*"([^"]*)"""", RegexOption.IGNORE_CASE)
             .find(header)
-            ?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+            ?.groupValues
+            ?.getOrNull(1)
             ?.trim()
-        if (!filenamePlain.isNullOrBlank() && !isCharsetToken(filenamePlain)) {
-            return sanitizeFileName(filenamePlain)
+        if (!filenameQuoted.isNullOrBlank() && isMeaningfulFilename(filenameQuoted)) {
+            return sanitizeFileName(filenameQuoted)
+        }
+
+        val filenameUnquoted = Regex("""filename\s*=\s*([^";\s][^;\s]*)""", RegexOption.IGNORE_CASE)
+            .find(header)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.trim('"', '\'')
+        if (!filenameUnquoted.isNullOrBlank() && isMeaningfulFilename(filenameUnquoted)) {
+            return sanitizeFileName(filenameUnquoted)
         }
         return null
+    }
+
+    fun hasMeaningfulChars(value: String): Boolean {
+        val stem = value.substringBeforeLast('.').ifEmpty { value }
+        return stem.any { it.isLetterOrDigit() }
+    }
+
+    fun isMeaningfulFilename(value: String?): Boolean {
+        if (value.isNullOrBlank()) return false
+        val trimmed = value.trim().trim('"', '\'', '.', ' ')
+        if (trimmed.isEmpty() || isCharsetToken(trimmed)) return false
+        val sanitized = sanitizeFileName(trimmed, fallback = "")
+        return sanitized.isNotEmpty() && hasMeaningfulChars(sanitized)
+    }
+
+    fun isGenericPlaceholderName(value: String?): Boolean {
+        if (value.isNullOrBlank()) return true
+        val stem = value.substringBeforeLast('.').trim().lowercase()
+        return stem in setOf("download", "file", "video", "image", "media", "stream", "unknown", "item", "index") ||
+            !hasMeaningfulChars(stem)
     }
 
     private fun isCharsetToken(value: String): Boolean {

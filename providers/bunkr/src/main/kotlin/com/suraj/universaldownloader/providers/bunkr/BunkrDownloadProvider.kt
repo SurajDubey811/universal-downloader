@@ -560,12 +560,14 @@ class BunkrDownloadProvider internal constructor(
     }
 
     private fun formatCombinedFileName(titleName: String?, cdnFileName: String): String {
-        val cleanTitle = titleName?.let { FilenameSanitizer.sanitizeFileName(it) }
+        val cleanTitle = titleName
+            ?.let { FilenameSanitizer.sanitizeFileName(it, fallback = "") }
+            ?.takeIf { FilenameSanitizer.isMeaningfulFilename(it) }
         if (cleanTitle.isNullOrBlank()) return cdnFileName
         val titleExt = FilenameSanitizer.extensionOf(cleanTitle)
         val cdnExt = FilenameSanitizer.extensionOf(cdnFileName)
         return if (!FilenameSanitizer.isRecognizedExtension(titleExt) && FilenameSanitizer.isRecognizedExtension(cdnExt)) {
-            FilenameSanitizer.sanitizeFileName("$cleanTitle.$cdnExt")
+            FilenameSanitizer.sanitizeFileName("$cleanTitle.$cdnExt", fallback = cdnFileName)
         } else {
             cleanTitle
         }

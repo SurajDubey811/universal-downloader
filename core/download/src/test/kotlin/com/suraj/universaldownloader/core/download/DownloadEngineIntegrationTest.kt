@@ -641,6 +641,132 @@ class DownloadEngineIntegrationTest {
         assertEquals("video/mp4", doneMp4.mimeType)
     }
 
+    @Test
+    fun `preserves real filename instead of underscore mp4 when Content-Disposition sends empty quotes`() = runBlocking {
+        val mp4Payload = byteArrayOf(
+            0x00, 0x00, 0x00, 0x18,
+            'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(),
+            'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
+            0x00, 0x00, 0x02, 0x00,
+        )
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/real_video_clip.mp4" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "video/mp4")
+                    .setHeader("Content-Disposition", "attachment; filename=\"\"")
+                    .setBody(Buffer().write(mp4Payload))
+                "/another_real_clip.mp4" -> MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "video/mp4")
+                    .setHeader("Content-Disposition", "inline; filename=\"_\"")
+                    .setBody(Buffer().write(mp4Payload))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val items = listOf(
+            ResolvedMediaItem(
+                providerId = ProviderId.DIRECT,
+                originalUrl = server.url("/real_video_clip.mp4").toString(),
+                downloadUrl = server.url("/real_video_clip.mp4").toString(),
+                filename = "real_video_clip.mp4",
+                mediaType = MediaType.VIDEO,
+            ),
+            ResolvedMediaItem(
+                providerId = ProviderId.DIRECT,
+                originalUrl = server.url("/another_real_clip.mp4").toString(),
+                downloadUrl = server.url("/another_real_clip.mp4").toString(),
+                filename = "another_real_clip.mp4",
+                mediaType = MediaType.VIDEO,
+            ),
+        )
+        val queued = engine.enqueueResolvedItems(items, null, null)
+        val done1 = waitUntilTerminal(queued.itemIds[0])
+        val done2 = waitUntilTerminal(queued.itemIds[1])
+        assertEquals("real_video_clip.mp4", done1.fileName)
+        assertEquals("another_real_clip.mp4", done2.fileName)
+    }
+
+    @Test
+    fun `pause all, single pause kicking next queued item, and rapid pause resume cycle work cleanly`() = runBlocking {
+        val fullData = ByteArray(128 * 1024) { (it and 0x7F).toByte() }
+        val allowFinish = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (!allowFinish.get()) {
+                    // Slow response that stays in flight long enough to pause cleanly
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Accept-Ranges", "bytes")
+                        .setHeader("Content-Length", fullData.size)
+                        .setBody(Buffer().write(fullData))
+                        .throttleBody(16_384L, 200L, TimeUnit.MILLISECONDS)
+                }
+                val range = request.getHeader("Range")
+                if (range != null && range.startsWith("bytes=")) {
+                    val start = range.removePrefix("bytes=").substringBefore('-').toIntOrNull() ?: 0
+                    val slice = fullData.copyOfRange(start.coerceAtMost(fullData.size), fullData.size)
+                    return MockResponse()
+                        .setResponseCode(206)
+                        .setHeader("Content-Range", "bytes $start-${fullData.lastIndex}/${fullData.size}")
+                        .setHeader("Content-Length", slice.size)
+                        .setBody(Buffer().write(slice))
+                }
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Accept-Ranges", "bytes")
+                    .setHeader("Content-Length", fullData.size)
+                    .setBody(Buffer().write(fullData))
+            }
+        }
+
+        val items = (1..2).map { idx ->
+            ResolvedMediaItem(
+                providerId = ProviderId.DIRECT,
+                originalUrl = server.url("/p$idx.bin").toString(),
+                downloadUrl = server.url("/p$idx.bin").toString(),
+                filename = "p$idx.bin",
+                mediaType = MediaType.OTHER,
+            )
+        }
+        val queued = engine.enqueueResolvedItems(items, null, null)
+        val id1 = queued.itemIds[0]
+        val id2 = queued.itemIds[1]
+
+        // Wait until item 1 starts downloading while item 2 is READY
+        withTimeout(5_000L) {
+            repository.observeAllItems().first { list ->
+                list.firstOrNull { it.id == id1 }?.state == DownloadState.DOWNLOADING
+            }
+        }
+
+        // Single pause on item 1 must transition item 1 to PAUSED and start item 2 cleanly
+        engine.pauseItem(id1)
+        withTimeout(5_000L) {
+            repository.observeAllItems().first { list ->
+                val s1 = list.firstOrNull { it.id == id1 }?.state
+                val s2 = list.firstOrNull { it.id == id2 }?.state
+                s1 == DownloadState.PAUSED && (s2 == DownloadState.DOWNLOADING || s2 == DownloadState.COMPLETED)
+            }
+        }
+
+        // Pause All must pause both without item 1 or item 2 leaking back to active
+        engine.pauseAllActive()
+        withTimeout(5_000L) {
+            repository.observeAllItems().first { list ->
+                list.all { it.state == DownloadState.PAUSED }
+            }
+        }
+
+        // Rapid Resume All completes both
+        allowFinish.set(true)
+        engine.resumeAllPaused()
+        assertEquals(DownloadState.COMPLETED, waitUntilTerminal(id1).state)
+        assertEquals(DownloadState.COMPLETED, waitUntilTerminal(id2).state)
+    }
+
     private class FakeDeviceConditionChecker : DeviceConditionChecker {
         val snapshot = MutableStateFlow(NetworkSnapshot(isOnline = true, isUnmetered = true, isMetered = false))
         override val networkState = snapshot
