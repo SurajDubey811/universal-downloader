@@ -87,6 +87,11 @@ class HomeViewModel @Inject constructor(
     dispatchers: DispatcherProvider,
 ) : ViewModel() {
 
+    private data class DashboardContent(
+        val state: HomeUiState,
+        val downloadsByFilter: Map<DashboardFilter, List<DownloadItem>>,
+    )
+
     private data class DraftState(
         val urlInput: String = "",
         val customHeaderKey: String = "",
@@ -102,24 +107,18 @@ class HomeViewModel @Inject constructor(
     private val _events = MutableSharedFlow<HomeNavigationEvent>()
     val events = _events.asSharedFlow()
 
-    val uiState: StateFlow<HomeUiState> = combine(
-        draft,
+    private val dashboardState: StateFlow<DashboardContent> = combine(
         repository.observeAllItems(),
         settingsStore.settings,
+        repository.observeTotalDownloadedBytes(),
         conditionChecker.networkState,
-    ) { d, items, settings, _ ->
+    ) { items, settings, usedStorageBytes, _ ->
         val activeItems = items.filter { it.state.isActive }
         val queuedItems = items.filter { it.state == DownloadState.PENDING || it.state == DownloadState.READY }
         val pausedItems = items.filter { it.state == DownloadState.PAUSED }
         val failedItems = items.filter { it.state == DownloadState.FAILED || it.state == DownloadState.AMBIGUOUS }
         val completedItems = items.filter { it.state == DownloadState.COMPLETED }
         val speed = activeItems.sumOf { it.speedBytesPerSec }
-
-        val detected = if (UrlValidator.isValidHttpUrl(d.urlInput)) {
-            providerRegistry.providerForUrl(d.urlInput.trim())?.descriptor
-        } else {
-            null
-        }
 
         val orderedAll = activeItems +
             queuedItems.sortedBy { it.queueOrder } +
@@ -128,37 +127,57 @@ class HomeViewModel @Inject constructor(
             completedItems.sortedByDescending { it.completedAtMillis ?: it.updatedAtMillis } +
             items.filter { it.state == DownloadState.CANCELLED }.sortedByDescending { it.updatedAtMillis }
 
-        val visibleList = when (d.selectedFilter) {
-            DashboardFilter.ALL -> orderedAll
-            DashboardFilter.ACTIVE -> activeItems + queuedItems.sortedBy { it.queueOrder }
-            DashboardFilter.PAUSED -> pausedItems.sortedByDescending { it.updatedAtMillis }
-            DashboardFilter.FAILED -> failedItems.sortedByDescending { it.updatedAtMillis }
-            DashboardFilter.COMPLETED -> completedItems.sortedByDescending { it.completedAtMillis ?: it.updatedAtMillis }
-        }
+        DashboardContent(
+            state = HomeUiState(
+                activeCount = activeItems.size,
+                queuedCount = queuedItems.size,
+                pausedCount = pausedItems.size,
+                failedCount = failedItems.size,
+                completedCount = completedItems.size,
+                totalSpeedBytesPerSec = speed,
+                usedStorageBytes = usedStorageBytes,
+                availableStorageBytes = storageManager.availableDestinationBytes(settings.destinationTreeUri),
+                destinationLabel = settings.destinationLabel,
+                conditionPauseBanner = conditionChecker.evaluatePauseReason(settings),
+                selectedFilter = DashboardFilter.ALL,
+                dashboardDownloads = orderedAll,
+            ),
+            downloadsByFilter = mapOf(
+                DashboardFilter.ALL to orderedAll,
+                DashboardFilter.ACTIVE to (activeItems + queuedItems.sortedBy { it.queueOrder }),
+                DashboardFilter.PAUSED to pausedItems.sortedByDescending { it.updatedAtMillis },
+                DashboardFilter.FAILED to failedItems.sortedByDescending { it.updatedAtMillis },
+                DashboardFilter.COMPLETED to completedItems.sortedByDescending { it.completedAtMillis ?: it.updatedAtMillis },
+            ),
+        )
+    }.flowOn(dispatchers.io).stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = DashboardContent(
+            state = HomeUiState(),
+            downloadsByFilter = DashboardFilter.entries.associateWith { emptyList() },
+        ),
+    )
 
-        HomeUiState(
+    val uiState: StateFlow<HomeUiState> = combine(draft, dashboardState) { d, dashboard ->
+        val detected = if (UrlValidator.isValidHttpUrl(d.urlInput)) {
+            providerRegistry.providerForUrl(d.urlInput.trim())?.descriptor
+        } else {
+            null
+        }
+        dashboard.state.copy(
             urlInput = d.urlInput,
             detectedProvider = detected,
             customHeaderKey = d.customHeaderKey,
             customHeaderValue = d.customHeaderValue,
             isResolving = d.isResolving,
-            activeCount = activeItems.size,
-            queuedCount = queuedItems.size,
-            pausedCount = pausedItems.size,
-            failedCount = failedItems.size,
-            completedCount = completedItems.size,
-            totalSpeedBytesPerSec = speed,
-            usedStorageBytes = storageManager.totalUsedBytes(),
-            availableStorageBytes = storageManager.availableDestinationBytes(settings.destinationTreeUri),
-            destinationLabel = settings.destinationLabel,
-            conditionPauseBanner = conditionChecker.evaluatePauseReason(settings),
             selectedFilter = d.selectedFilter,
-            dashboardDownloads = visibleList,
+            dashboardDownloads = dashboard.downloadsByFilter[d.selectedFilter].orEmpty(),
             passwordPrompt = d.passwordPrompt,
             statusMessage = d.statusMessage,
             errorMessage = d.errorMessage,
         )
-    }.flowOn(dispatchers.io).stateIn(
+    }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = HomeUiState(),

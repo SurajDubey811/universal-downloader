@@ -41,10 +41,10 @@ interface DownloadDao {
     @Query("SELECT COALESCE(MAX(queueOrder), 0) FROM download_items")
     suspend fun getMaxQueueOrder(): Long
 
-    @Query("SELECT * FROM download_items WHERE canonicalUrl = :canonicalUrl AND state NOT IN ('CANCELLED') LIMIT 1")
+    @Query("SELECT * FROM download_items WHERE canonicalUrl = :canonicalUrl AND state IN ('PENDING', 'RESOLVING', 'READY', 'DOWNLOADING', 'PAUSED', 'VERIFYING') LIMIT 1")
     suspend fun findExistingByCanonicalUrl(canonicalUrl: String): DownloadItemEntity?
 
-    @Query("SELECT * FROM download_items WHERE providerId = :providerId AND providerFileId = :providerFileId AND state NOT IN ('CANCELLED') LIMIT 1")
+    @Query("SELECT * FROM download_items WHERE providerId = :providerId AND providerFileId = :providerFileId AND state IN ('PENDING', 'RESOLVING', 'READY', 'DOWNLOADING', 'PAUSED', 'VERIFYING') LIMIT 1")
     suspend fun findExistingByProviderFile(providerId: String, providerFileId: String): DownloadItemEntity?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -105,6 +105,9 @@ interface DownloadDao {
     @Query("SELECT * FROM downloaded_records ORDER BY downloadedAtMillis DESC")
     fun observeDownloadedRecords(): Flow<List<DownloadedRecordEntity>>
 
+    @Query("SELECT COALESCE(SUM(sizeBytes), 0) FROM downloaded_records")
+    fun observeTotalDownloadedBytes(): Flow<Long>
+
     @Query("SELECT * FROM downloaded_records WHERE canonicalUrl = :canonicalUrl LIMIT 1")
     suspend fun findCompletedRecordByUrl(canonicalUrl: String): DownloadedRecordEntity?
 
@@ -120,11 +123,17 @@ interface DownloadDao {
     @Query("DELETE FROM downloaded_records WHERE id = :recordId")
     suspend fun deleteDownloadedRecord(recordId: Long)
 
+    @Query("DELETE FROM downloaded_records WHERE id IN (:recordIds)")
+    suspend fun deleteDownloadedRecords(recordIds: List<Long>)
+
     @Insert
     suspend fun insertHistoryEvent(event: HistoryEventEntity): Long
 
     @Query("SELECT * FROM history_events ORDER BY timestampMillis DESC LIMIT 500")
     fun observeHistoryEvents(): Flow<List<HistoryEventEntity>>
+
+    @Query("DELETE FROM history_events WHERE id NOT IN (SELECT id FROM history_events ORDER BY timestampMillis DESC, id DESC LIMIT 500)")
+    suspend fun trimHistoryEvents()
 
     @Query("DELETE FROM history_events")
     suspend fun clearHistory()
@@ -212,6 +221,7 @@ interface DownloadDao {
                     timestampMillis = nowMillis,
                 ),
             )
+            trimHistoryEvents()
         }
         return updated
     }

@@ -90,7 +90,7 @@ class SettingsViewModel @Inject constructor(
             settingsStore.update {
                 it.copy(
                     destinationTreeUri = null,
-                    destinationLabel = "App Downloads folder (select SAF folder in Settings)",
+                    destinationLabel = "Downloads folder (select SAF folder in Settings)",
                 )
             }
         }
@@ -133,7 +133,7 @@ fun SettingsScreen(
         item { Spacer(Modifier.height(4.dp)) }
 
         item {
-            SettingsCard("Storage & Destination (SAF)") {
+            SettingsCard("Storage & Destination") {
                 Text("Current destination: ${s.destinationLabel}", style = MaterialTheme.typography.bodyMedium)
                 if (!state.safPermissionValid) {
                     Text(
@@ -211,7 +211,7 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsCard("Download Engine & Duplicates") {
+            SettingsCard("Download Engine & File Conflicts") {
                 Text("Max concurrent downloads: ${s.maxConcurrentDownloads} (${if (s.maxConcurrentDownloads == 1) "Sequential" else "Parallel"})")
                 Slider(
                     value = s.maxConcurrentDownloads.toFloat(),
@@ -232,7 +232,7 @@ fun SettingsScreen(
                     onValueChange = { v -> viewModel.update { it.copy(minFreeSpaceMb = v.toLong()) } },
                     valueRange = 64f..2048f,
                 )
-                Text("Duplicate handling", style = MaterialTheme.typography.labelLarge)
+                Text("When a file with the same name exists", style = MaterialTheme.typography.labelLarge)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     DuplicatePolicy.entries.forEach { policy ->
                         FilterChip(

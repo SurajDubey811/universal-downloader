@@ -73,6 +73,8 @@ class DownloadRepository @Inject constructor(
             }
         }
 
+    fun observeTotalDownloadedBytes(): Flow<Long> = dao.observeTotalDownloadedBytes()
+
     fun observeHistoryEvents(): Flow<List<HistoryEvent>> =
         dao.observeHistoryEvents().map { list -> list.map(DatabaseMappers::toHistoryModel) }
 
@@ -106,24 +108,6 @@ class DownloadRepository @Inject constructor(
         }
         return dao.findExistingByCanonicalUrl(canonicalUrl)?.let(DatabaseMappers::toModel)
     }
-
-    suspend fun findDuplicateCompletedRecord(
-        canonicalUrl: String,
-        providerId: ProviderId,
-        providerFileId: String?,
-        providerChecksum: String? = null,
-    ): DownloadedRecordEntity? {
-        if (!providerFileId.isNullOrBlank()) {
-            dao.findCompletedRecordByProviderFile(providerId.id, providerFileId)?.let { return it }
-        }
-        if (!providerChecksum.isNullOrBlank()) {
-            dao.findCompletedRecordByProviderChecksum(providerChecksum.lowercase())?.let { return it }
-        }
-        return dao.findCompletedRecordByUrl(canonicalUrl)
-    }
-
-    suspend fun findCompletedBySha256(sha256: String): DownloadedRecordEntity? =
-        dao.findCompletedRecordBySha256(sha256.lowercase())
 
     suspend fun transitionState(
         itemId: String,
@@ -246,6 +230,10 @@ class DownloadRepository @Inject constructor(
 
     suspend fun deleteLibraryRecord(recordId: Long) {
         dao.deleteDownloadedRecord(recordId)
+    }
+
+    suspend fun deleteLibraryRecords(recordIds: List<Long>) {
+        recordIds.distinct().chunked(500).forEach { chunk -> dao.deleteDownloadedRecords(chunk) }
     }
 
     suspend fun clearHistory() {

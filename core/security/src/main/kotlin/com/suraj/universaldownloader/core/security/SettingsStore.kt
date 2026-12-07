@@ -47,8 +47,11 @@ class SettingsStore @Inject constructor(
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         AppSettings(
             destinationTreeUri = prefs[Keys.destinationTreeUri],
-            destinationLabel = prefs[Keys.destinationLabel]
-                ?: "App Downloads folder (select SAF folder in Settings)",
+            destinationLabel = if (prefs[Keys.destinationTreeUri] == null) {
+                "Downloads folder (select SAF folder in Settings)"
+            } else {
+                prefs[Keys.destinationLabel] ?: "Selected Folder"
+            },
             wifiOnly = prefs[Keys.wifiOnly] ?: false,
             allowMobileData = prefs[Keys.allowMobileData] ?: true,
             maxConcurrentDownloads = (prefs[Keys.maxConcurrent] ?: 1).coerceIn(1, 4),

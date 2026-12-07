@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,10 +57,14 @@ fun LibraryScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    state.pendingDelete?.let { record ->
+    state.pendingDeleteRecords?.let { records ->
         ConfirmActionDialog(
-            title = "Delete File?",
-            message = "Delete ${record.fileName} from storage and remove it from your library?",
+            title = if (records.size == 1) "Delete File?" else "Delete ${records.size} Files?",
+            message = if (records.size == 1) {
+                "Delete ${records.first().fileName} from storage and remove it from your library?"
+            } else {
+                "Delete ${records.size} selected files from storage and remove them from your library?"
+            },
             confirmLabel = "Delete",
             onConfirm = viewModel::confirmDelete,
             onDismiss = viewModel::dismissDelete,
@@ -133,6 +138,31 @@ fun LibraryScreen(
         }
 
         item {
+            val visibleRecords = state.groupedRecords.values.flatten()
+            val selectedVisibleCount = visibleRecords.count { it.id in state.selectedIds }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (state.selectionMode) {
+                    TextButton(onClick = { viewModel.selectVisible(visibleRecords.map { it.id }) }) {
+                        Text("Select all")
+                    }
+                    if (selectedVisibleCount > 0) {
+                        TextButton(onClick = { viewModel.selectVisible(emptyList()) }) { Text("Clear") }
+                        TextButton(onClick = { viewModel.requestDeleteSelected(visibleRecords) }) {
+                            Text("Delete ($selectedVisibleCount)")
+                        }
+                    }
+                    TextButton(onClick = viewModel::exitSelectionMode) { Text("Done") }
+                } else {
+                    TextButton(onClick = viewModel::enterSelectionMode) { Text("Select") }
+                }
+            }
+        }
+
+        item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -192,13 +222,22 @@ fun LibraryScreen(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = record.fileName,
-                                style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (state.selectionMode) {
+                                    Checkbox(
+                                        checked = record.id in state.selectedIds,
+                                        onCheckedChange = { viewModel.toggleSelection(record.id) },
+                                    )
+                                }
+                                Text(
+                                    text = record.fileName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                             val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
                                 .format(Date(record.downloadedAtMillis))
                             Text(

@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.suraj.universaldownloader.core.common.DispatcherProvider
 import com.suraj.universaldownloader.core.common.FilenameSanitizer
 import com.suraj.universaldownloader.core.database.DownloadRepository
 import com.suraj.universaldownloader.core.database.LibraryRecord
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class LibraryGrouping(val label: String) {
     FLAT("All Files"),
@@ -39,7 +41,9 @@ data class LibraryUiState(
     val sort: LibrarySort = LibrarySort.DATE_DESC,
     val mediaTypeFilter: MediaType? = null,
     val groupedRecords: Map<String, List<LibraryRecord>> = emptyMap(),
-    val pendingDelete: LibraryRecord? = null,
+    val selectionMode: Boolean = false,
+    val selectedIds: Set<Long> = emptySet(),
+    val pendingDeleteRecords: List<LibraryRecord>? = null,
     val locationRevealRecord: LibraryRecord? = null,
     val statusMessage: String? = null,
 )
@@ -48,6 +52,7 @@ data class LibraryUiState(
 class LibraryViewModel @Inject constructor(
     private val repository: DownloadRepository,
     private val storageManager: StorageManager,
+        private val dispatchers: DispatcherProvider,
 ) : ViewModel() {
 
     private data class FilterState(
@@ -55,7 +60,9 @@ class LibraryViewModel @Inject constructor(
         val grouping: LibraryGrouping = LibraryGrouping.FLAT,
         val sort: LibrarySort = LibrarySort.DATE_DESC,
         val typeFilter: MediaType? = null,
-        val pendingDelete: LibraryRecord? = null,
+        val selectionMode: Boolean = false,
+        val selectedIds: Set<Long> = emptySet(),
+        val pendingDeleteRecords: List<LibraryRecord>? = null,
         val locationRevealRecord: LibraryRecord? = null,
         val statusMessage: String? = null,
     )
@@ -98,7 +105,9 @@ class LibraryViewModel @Inject constructor(
             sort = f.sort,
             mediaTypeFilter = f.typeFilter,
             groupedRecords = grouped,
-            pendingDelete = f.pendingDelete,
+            selectionMode = f.selectionMode,
+            selectedIds = f.selectedIds,
+            pendingDeleteRecords = f.pendingDeleteRecords,
             locationRevealRecord = f.locationRevealRecord,
             statusMessage = f.statusMessage,
         )
@@ -112,20 +121,43 @@ class LibraryViewModel @Inject constructor(
     fun setGrouping(g: LibraryGrouping) = filterState.update { it.copy(grouping = g) }
     fun setSort(s: LibrarySort) = filterState.update { it.copy(sort = s) }
     fun setTypeFilter(t: MediaType?) = filterState.update { it.copy(typeFilter = t) }
-    fun requestDelete(record: LibraryRecord) = filterState.update { it.copy(pendingDelete = record) }
-    fun dismissDelete() = filterState.update { it.copy(pendingDelete = null) }
+    fun enterSelectionMode() = filterState.update { it.copy(selectionMode = true) }
+    fun exitSelectionMode() = filterState.update { it.copy(selectionMode = false, selectedIds = emptySet()) }
+    fun toggleSelection(recordId: Long) = filterState.update { state ->
+        val selected = state.selectedIds.toMutableSet()
+        if (!selected.add(recordId)) selected.remove(recordId)
+        state.copy(selectionMode = true, selectedIds = selected)
+    }
+    fun selectVisible(recordIds: List<Long>) = filterState.update {
+        it.copy(selectionMode = true, selectedIds = recordIds.toSet())
+    }
+    fun requestDelete(record: LibraryRecord) = filterState.update { it.copy(pendingDeleteRecords = listOf(record)) }
+    fun requestDeleteSelected(records: List<LibraryRecord>) = filterState.update { state ->
+        val selected = records.filter { record -> record.id in state.selectedIds }
+        if (selected.isEmpty()) state else state.copy(pendingDeleteRecords = selected)
+    }
+    fun dismissDelete() = filterState.update { it.copy(pendingDeleteRecords = null) }
     fun requestRevealLocation(record: LibraryRecord) = filterState.update { it.copy(locationRevealRecord = record) }
     fun dismissRevealLocation() = filterState.update { it.copy(locationRevealRecord = null) }
 
     fun confirmDelete() {
-        val target = filterState.value.pendingDelete ?: return
-        filterState.update { it.copy(pendingDelete = null) }
+        val targets = filterState.value.pendingDeleteRecords ?: return
+        filterState.update { it.copy(pendingDeleteRecords = null, selectionMode = false, selectedIds = emptySet()) }
         viewModelScope.launch {
-            val fileDeleted = storageManager.deleteCommittedDestination(target.destinationUri)
-            repository.deleteLibraryRecord(target.id)
+            val deletedCount = withContext(dispatchers.io) {
+                val deleted = targets.count { target ->
+                    runCatching { storageManager.deleteCommittedDestination(target.destinationUri) }.getOrDefault(false)
+                }
+                repository.deleteLibraryRecords(targets.map { it.id })
+                deleted
+            }
             filterState.update {
                 it.copy(
-                    statusMessage = if (fileDeleted) "Deleted ${target.fileName}" else "Removed ${target.fileName} from library",
+                    statusMessage = when {
+                        deletedCount == targets.size && targets.size == 1 -> "Deleted ${targets.first().fileName}"
+                        deletedCount == targets.size -> "Deleted $deletedCount files"
+                        else -> "Removed ${targets.size} files from the library; deleted $deletedCount from storage"
+                    },
                 )
             }
         }

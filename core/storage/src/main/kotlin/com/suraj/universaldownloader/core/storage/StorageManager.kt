@@ -1,10 +1,13 @@
 package com.suraj.universaldownloader.core.storage
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.suraj.universaldownloader.core.common.AppLogger
@@ -58,10 +61,7 @@ class StorageManager @Inject constructor(
         get() = File(context.filesDir, "uad_staging").apply { mkdirs() }
 
     private val fallbackDownloadsRoot: File
-        get() = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-            "UniversalDownloader",
-        ).apply { mkdirs() }
+        get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
 
     fun partFileFor(itemId: String, existingPartPath: String? = null): File {
         if (!existingPartPath.isNullOrBlank()) {
@@ -227,6 +227,16 @@ class StorageManager @Inject constructor(
 
         val rootUri = item.destinationRootUri ?: settings.destinationTreeUri
         if (rootUri.isNullOrBlank()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                return commitToMediaStoreDownloads(
+                    partFile = partFile,
+                    segments = folderSegments,
+                    desiredName = safeName,
+                    mimeType = mimeType,
+                    duplicatePolicy = settings.duplicatePolicy,
+                    expectedSize = sourceSize,
+                )
+            }
             return commitToLocalDirectory(
                 partFile = partFile,
                 baseDir = fallbackDownloadsRoot,
@@ -288,7 +298,7 @@ class StorageManager @Inject constructor(
                     targetDoc = targetDir.createFile(mimeType, finalName)
                         ?: throw IOException("Failed to create SAF file $finalName")
                 }
-                DuplicatePolicy.RENAME, DuplicatePolicy.SKIP -> {
+                DuplicatePolicy.RENAME -> {
                     finalName = FilenameSanitizer.uniqueFileName(existingNames, safeName)
                     targetDoc = targetDir.createFile(mimeType, finalName)
                         ?: throw IOException("Failed to create SAF file $finalName")
@@ -320,6 +330,92 @@ class StorageManager @Inject constructor(
             )
         } catch (t: Throwable) {
             runCatching { targetDoc.delete() }
+            throw t
+        }
+    }
+
+    private fun commitToMediaStoreDownloads(
+        partFile: File,
+        segments: List<String>,
+        desiredName: String,
+        mimeType: String,
+        duplicatePolicy: DuplicatePolicy,
+        expectedSize: Long,
+    ): CommittedDestination {
+        val relativePath = buildString {
+            append(Environment.DIRECTORY_DOWNLOADS)
+            append('/')
+            if (segments.isNotEmpty()) append(segments.joinToString("/"))
+            if (segments.isNotEmpty()) append('/')
+        }
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?"
+        val selectionArgs = arrayOf(desiredName, relativePath)
+        val existingIds = mutableListOf<Long>()
+        context.contentResolver.query(
+            collection,
+            arrayOf(MediaStore.Downloads._ID),
+            selection,
+            selectionArgs,
+            null,
+        )?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
+            while (cursor.moveToNext()) existingIds += cursor.getLong(idColumn)
+        }
+
+        var finalName = desiredName
+        if (existingIds.isNotEmpty() && duplicatePolicy != DuplicatePolicy.REPLACE) {
+            val existingNames = mutableSetOf(desiredName)
+            var attempts = 0
+            do {
+                finalName = FilenameSanitizer.uniqueFileName(existingNames, desiredName)
+                existingNames += finalName
+                attempts++
+                if (attempts > 10_000) throw IOException("Unable to create a unique download filename")
+            } while (context.contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.Downloads._ID),
+                    selection,
+                    arrayOf(finalName, relativePath),
+                    null,
+                )?.use { it.moveToFirst() } == true
+            )
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, finalName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val destinationUri = context.contentResolver.insert(collection, values)
+            ?: throw DestinationUnavailableException("Cannot create file in the public Downloads folder")
+        try {
+            val output = context.contentResolver.openOutputStream(destinationUri, "w")
+                ?: throw IOException("Cannot open output stream for Downloads URI $destinationUri")
+            output.use { target ->
+                val copiedBytes = FileInputStream(partFile).use { input -> input.copyTo(target, bufferSize = 32 * 1024) }
+                if (copiedBytes != expectedSize) {
+                    throw IOException("Committed Downloads size mismatch ($copiedBytes != $expectedSize)")
+                }
+                target.flush()
+            }
+            val updated = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            if (context.contentResolver.update(destinationUri, updated, null, null) != 1) {
+                throw IOException("Unable to publish completed file in Downloads")
+            }
+            if (duplicatePolicy == DuplicatePolicy.REPLACE) {
+                existingIds.forEach { id ->
+                    context.contentResolver.delete(Uri.withAppendedPath(collection, id.toString()), null, null)
+                }
+            }
+            return CommittedDestination(
+                destinationUri = destinationUri.toString(),
+                finalFileName = finalName,
+                finalSizeBytes = expectedSize,
+            )
+        } catch (t: Throwable) {
+            runCatching { context.contentResolver.delete(destinationUri, null, null) }
             throw t
         }
     }
@@ -407,13 +503,6 @@ class StorageManager @Inject constructor(
             }.getOrNull()
         }
         return uri
-    }
-
-    fun totalUsedBytes(): Long = dirSizeBytes(fallbackDownloadsRoot) + dirSizeBytes(stagingRoot)
-
-    private fun dirSizeBytes(dir: File): Long {
-        if (!dir.exists()) return 0L
-        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
     private fun availableBytesForDir(dir: File): Long = runCatching {

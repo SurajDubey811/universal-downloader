@@ -480,10 +480,18 @@ class DownloadEngineIntegrationTest {
         val secondDone = waitUntilTerminal(second.itemIds.first())
         assertEquals("dup (1).txt", secondDone.fileName)
 
-        // Test 19 & 46: SKIP policy skips identical canonical URL & queue insertion
-        settingsStore.update { it.copy(duplicatePolicy = DuplicatePolicy.SKIP) }
-        val dupOutcome = engine.enqueueUrl(server.url("/a/dup.txt").toString())
-        assertTrue(dupOutcome is EnqueueOutcome.DuplicateSkipped)
+        // Previously completed URLs and content hashes do not block a new download.
+        server.enqueue(MockResponse().setBody("third"))
+        val repeatedUrl = engine.enqueueUrl(server.url("/a/dup.txt").toString()) as EnqueueOutcome.Queued
+        val repeatedDone = waitUntilTerminal(repeatedUrl.itemIds.single())
+        assertEquals(DownloadState.COMPLETED, repeatedDone.state)
+        assertEquals("dup (2).txt", repeatedDone.fileName)
+
+        server.enqueue(MockResponse().setBody("third"))
+        val sameContent = engine.enqueueUrl(server.url("/c/other-name.txt").toString()) as EnqueueOutcome.Queued
+        val sameContentDone = waitUntilTerminal(sameContent.itemIds.single())
+        assertEquals(DownloadState.COMPLETED, sameContentDone.state)
+        assertEquals("other-name.txt", sameContentDone.fileName)
 
         val item = ResolvedMediaItem(
             providerId = ProviderId.DIRECT,

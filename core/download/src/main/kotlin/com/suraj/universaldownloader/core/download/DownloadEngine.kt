@@ -14,7 +14,6 @@ import com.suraj.universaldownloader.core.model.DownloadItem
 import com.suraj.universaldownloader.core.model.DownloadProvider
 import com.suraj.universaldownloader.core.model.DownloadResult
 import com.suraj.universaldownloader.core.model.DownloadState
-import com.suraj.universaldownloader.core.model.DuplicatePolicy
 import com.suraj.universaldownloader.core.model.MediaType
 import com.suraj.universaldownloader.core.model.ProviderError
 import com.suraj.universaldownloader.core.model.ProviderId
@@ -175,7 +174,7 @@ class DownloadEngine @Inject constructor(
                     destinationRootUri = destinationRootUri,
                 )
                 if (outcome.itemIds.isEmpty() && outcome.skippedDuplicates > 0) {
-                    EnqueueOutcome.DuplicateSkipped("${result.item.filename} was already downloaded")
+                    EnqueueOutcome.DuplicateSkipped("${result.item.filename} is already queued or downloading")
                 } else {
                     outcome
                 }
@@ -230,19 +229,6 @@ class DownloadEngine @Inject constructor(
             if (existingInQueue != null && existingInQueue.state != DownloadState.FAILED && existingInQueue.state != DownloadState.AMBIGUOUS) {
                 skippedDuplicates++
                 continue
-            }
-
-            if (settings.duplicatePolicy == DuplicatePolicy.SKIP) {
-                val alreadyCompleted = repository.findDuplicateCompletedRecord(
-                    canonicalUrl = canonical,
-                    providerId = resolved.providerId,
-                    providerFileId = resolved.providerFileId,
-                    providerChecksum = resolved.expectedChecksum,
-                )
-                if (alreadyCompleted != null) {
-                    skippedDuplicates++
-                    continue
-                }
             }
 
             val id = UUID.randomUUID().toString()
@@ -1188,23 +1174,6 @@ class DownloadEngine @Inject constructor(
             }
             expectedSize != null && expectedSize > 0L -> VerificationStatus.SIZE_VERIFIED
             else -> VerificationStatus.TRANSFER_COMPLETED
-        }
-
-        if (settings.duplicatePolicy == DuplicatePolicy.SKIP) {
-            val dupByHash = repository.findCompletedBySha256(hashes.sha256Hex)
-            if (dupByHash != null) {
-                repository.transitionState(
-                    itemId = verifying.id,
-                    targetState = DownloadState.CANCELLED,
-                    computedSha256 = hashes.sha256Hex,
-                    verificationStatus = verificationStatus,
-                    recordHistoryReason = "Skipped duplicate file (SHA-256 matches ${dupByHash.fileName})",
-                )
-                storageManager.deletePartFileSafely(partFile)
-                ephemeralHeaders.remove(verifying.id)
-                logger.i("Engine", "Skipped SHA-256 duplicate ${verifying.fileName}")
-                return
-            }
         }
 
         val committed = storageManager.commitPartToDestination(partFile, verifying, settings)

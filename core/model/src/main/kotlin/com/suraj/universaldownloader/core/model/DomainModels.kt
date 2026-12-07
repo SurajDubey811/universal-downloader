@@ -1,7 +1,6 @@
 package com.suraj.universaldownloader.core.model
 
 enum class DuplicatePolicy(val label: String) {
-    SKIP("Skip if already downloaded"),
     RENAME("Keep both (auto-rename)"),
     REPLACE("Replace existing file"),
 }
@@ -57,7 +56,7 @@ data class DownloadItem(
 
 data class AppSettings(
     val destinationTreeUri: String? = null,
-    val destinationLabel: String = "App Downloads folder (select SAF folder in Settings)",
+    val destinationLabel: String = "Downloads folder (select SAF folder in Settings)",
     val wifiOnly: Boolean = false,
     val allowMobileData: Boolean = true,
     val maxConcurrentDownloads: Int = 1,
